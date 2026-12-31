@@ -1,49 +1,51 @@
-#!/bin/bash
-apt update
-apt install -y jq curl 
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+apt-get update
+DEBIAN_FRONTEND=noninteractive apt-get install -y jq curl
+
 ZONE_ID="a3e6bf07fda3ed8e56dde17376255188"
-API_TOKEN="dwBIJbunVoeQ_lzgUs0VPUINO2pxFjxETij4kSb3"
-RECORD_NAME="NF-$(head /dev/urandom | tr -dc a-z0-9 | head -c 5).andotv.ggff.net"
-echo "Record DNS $RECORD_NAME..."
-RECORD_TYPE="A"
-#RECORD_CONTENT= $(curl -s ipinfo.io/ip)
-RECORD_TTL=300
-PROXIED="false"
-API_URL="https://api.cloudflare.com/client/v4/zones/$ZONE_ID/dns_records"
-DATA='{"type":"'"$RECORD_TYPE"'", "name":"'"$RECORD_NAME"'", "content":"'"$(curl -s ipinfo.io/ip)"'", "ttl":'$RECORD_TTL', "proxied": '"$PROXIED"'}'
+API_TOKEN="${CF_API_TOKEN:-}"
 
-RECORD=$(curl -sX GET "${API_URL}?name=${RECORD_NAME}" \
-     -H "Authorization: Bearer ${API_TOKEN}" \
-     -H "Content-Type: application/json" | jq -r .result[0].id)
-if [ "${#RECORD}" -le 10 ]; then
-	curl -X POST "$API_URL" \
-		 -H "Authorization: Bearer $API_TOKEN" \
-		 -H "Content-Type: application/json" \
-		 --data "$DATA"
+if [[ -z "$API_TOKEN" ]]; then
+    if [[ -t 0 ]]; then
+        read -r -s -p "Cloudflare API token (Zone DNS:Edit): " API_TOKEN
+        printf '\n'
+    else
+        echo "Cloudflare API token is required. Set CF_API_TOKEN or run interactively." >&2
+        exit 1
+    fi
 fi
+[[ -n "$API_TOKEN" ]] || { echo "Cloudflare API token cannot be empty." >&2; exit 1; }
 
-echo "---------------------------------------------------------------------------------------"
-set -euo pipefail
-echo " REponce:  $RECORD"
-echo "Record DNS $RECORD_NAME..."
-# Output confirmation
-echo "Host: $RECORD_NAME"
-echo "Done Record Domain: $RECORD_NAME for VPS"
+RECORD_SUFFIX="$(printf '%04x%04x' "$RANDOM" "$RANDOM" | cut -c1-5)"
+RECORD_NAME="NF-${RECORD_SUFFIX}.andotv.ggff.net"
+RECORD_TYPE="A"
+RECORD_TTL=300
+API_URL="https://api.cloudflare.com/client/v4/zones/${ZONE_ID}/dns_records"
+PUBLIC_IP="$(curl -fsS https://api.ipify.org | tr -d '[:space:]')"
+DATA="$(jq -n --arg type "$RECORD_TYPE" --arg name "$RECORD_NAME" --arg content "$PUBLIC_IP" --argjson ttl "$RECORD_TTL" --argjson proxied false '{type:$type,name:$name,content:$content,ttl:$ttl,proxied:$proxied}')"
 
-# Update configuration files (ensure directories exist)
-# Update configuration files (ensure directories exist)
-mkdir -p /root/xray/
-echo "Script execution completed."
-echo "Host : $RECORD_NAME"
-echo "IP=$RECORD_NAME" > /var/lib/ipvps.conf
-echo "$RECORD_NAME" > /root/domain
-echo "$RECORD_NAME" > /etc/xray/domain
-echo "$RECORD_NAME" > /etc/v2ray/domain
-echo "$RECORD_NAME" > /etc/xray/scdomain
-echo "$RECORD_NAME" > /etc/v2ray/scdomain
-echo "$RECORD_NAME" > /root/scdomain
-echo "$RECORD_NAME" > /root/xray/scdomain
-echo "$RECORD_NAME" > /root/xray/domain
-echo -e "Done Record Domain= ${RECORD_NAME} For VPS"
-rm -rf cf
-sleep 1
+echo "Creating DNS record $RECORD_NAME ..."
+RESPONSE="$(curl -fsS --get "$API_URL" --data-urlencode "name=$RECORD_NAME" -H "Authorization: Bearer $API_TOKEN" -H "Content-Type: application/json")"
+RECORD_ID="$(jq -r '.result[0].id // empty' <<< "$RESPONSE")"
+if [[ -z "$RECORD_ID" ]]; then
+    CREATE_RESPONSE="$(curl -fsS --request POST "$API_URL" -H "Authorization: Bearer $API_TOKEN" -H "Content-Type: application/json" --data "$DATA")"
+    if [[ "$(jq -r '.success // false' <<< "$CREATE_RESPONSE")" != "true" ]]; then
+        jq -r '.errors[]?.message' <<< "$CREATE_RESPONSE" >&2
+        exit 1
+    fi
+    RECORD_ID="$(jq -r '.result.id // empty' <<< "$CREATE_RESPONSE")"
+fi
+[[ -n "$RECORD_ID" ]] || { echo "Cloudflare did not return a DNS record ID." >&2; exit 1; }
+
+mkdir -p /var/lib /root/xray
+printf 'IP=%s\n' "$RECORD_NAME" > /var/lib/ipvps.conf
+for target in /root/domain /etc/xray/domain /etc/v2ray/domain /etc/xray/scdomain /etc/v2ray/scdomain /root/scdomain /root/xray/scdomain /root/xray/domain; do
+    printf '%s\n' "$RECORD_NAME" > "$target"
+done
+
+echo "DNS record ready: $RECORD_NAME"
+echo "Record ID: $RECORD_ID"
+echo "IP override saved to /var/lib/ipvps.conf"
+rm -f -- "${BASH_SOURCE[0]}"
