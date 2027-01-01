@@ -1,3 +1,29 @@
+# NETWORKFREE v2 · Shared TCP 443 (experimental)
+
+Upgrade an existing working v1 installation. The v1 installer below still provisions port 222. The separate migration moves the OpenSSH TLS listener from 222 to 443. The SSH protocol and credentials stay the same.
+
+1. Point a dedicated DNS-only A record to the server. Keep the current web hostname for WebSocket and gRPC. Ensure TCP 80 and 443 reach the origin.
+2. Keep an OpenSSH session on port 22. Use a snapshot. A Stunnel restart can disconnect existing TLS sessions.
+3. Run as root on Ubuntu 20.04. Replace the example SSH hostname.
+
+```bash
+cd /root
+curl -fsSLo nf443.py https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/aa1276df08b95ab6f8fb4a83804ca6e347d18e50/nf443.py
+python3 -I nf443.py check ssh.example.org
+```
+
+If the stream module is missing, install the matching Ubuntu libnginx-mod-stream package and repeat the check. After a successful check and DNS setup:
+
+```bash
+python3 -I nf443.py apply ssh.example.org --issue && python3 -I nf443.py test
+```
+
+Set the client to SSH over TLS, port 443, using the dedicated name as host and SNI. Keep certificate verification enabled. No WebSocket or HTTP payload. Clients without matching SNI reach the original web service. Port 777 stays unchanged.
+
+Backups are under /var/backups/networkfree443. To restore port 222 use `python3 -I /root/nf443.py rollback`. This does not revoke certificates or change DNS. Local probes do not confirm external authentication. Verify with a real client. The v2 integration has not been tested on the target VPS.
+
+---
+
 # NETWORKFREE v1.0.0 · Ubuntu 20.04 x86_64
 
 Fresh installation only. The maintainer reported a successful manual installation on Ubuntu 20.04.6 using [this source snapshot](https://github.com/buttacuore2/NETWORKFREE/tree/6f74f6f1163695c76285ab5b7f44015211a6c289). The launcher below automates that procedure. External packages and third-party downloads remain subject to change.
