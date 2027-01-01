@@ -61,10 +61,11 @@ show_menu() {
     echo -e "\e[1;33m ════════════════════════════════════════════════════════\e[0m"
     echo -e ""
     echo -e ""
-    echo -e "\e[1;36m 1 \e[0m: Menu SSH                 \e[1;36m 5 \e[0m: Menu Setting"
-    echo -e "\e[1;36m 2 \e[0m: Menu Vmess               \e[1;36m 6 \e[0m: Status Service"
-    echo -e "\e[1;36m 3 \e[0m: Menu Trojan              \e[1;36m 7 \e[0m: Clear RAM Cache"
-    echo -e "\e[1;36m 4 \e[0m: Menu Shadowsocks         \e[1;36m 8 \e[0m: Reboot VPS"
+    echo -e "\e[1;36m 1 \e[0m: Menu SSH                 \e[1;36m 6 \e[0m: Menu Setting"
+    echo -e "\e[1;36m 2 \e[0m: Menu Vmess               \e[1;36m 7 \e[0m: Status Service"
+    echo -e "\e[1;36m 3 \e[0m: Menu Trojan              \e[1;36m 8 \e[0m: Clear RAM Cache"
+    echo -e "\e[1;36m 4 \e[0m: Menu Shadowsocks         \e[1;36m 9 \e[0m: Reboot VPS"
+    echo -e "\e[1;36m 5 \e[0m: Menu VLESS"
     echo -e "                       \e[1;36m x \e[0m: Exit Script                "
     echo -e ""
     echo -e "\e[1;33m -------------------------------------------------\e[0m"
@@ -81,10 +82,11 @@ show_menu() {
     2) clear ; m-vmess ;;
     3) clear ; m-trojan ;;
     4) clear ; m-ssws ;;
-    5) clear ; m-system ;;
-    6) clear ; running ;;
-    7) clear ; clearcache ;;
-    8) clear ; /sbin/reboot ;;
+    5) clear ; m-vless ;;
+    6) clear ; m-system ;;
+    7) clear ; running ;;
+    8) clear ; clearcache ;;
+    9) clear ; /sbin/reboot ;;
     x) exit ;;
     *) echo "Invalid selection" ; sleep 1 ;;
     esac

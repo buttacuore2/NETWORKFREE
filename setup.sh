@@ -113,7 +113,6 @@ echo -e "$BGreen Permission Accepted!$NC"
 sleep 2
 
 mkdir -p /var/lib/ >/dev/null 2>&1
-echo "IP=" >> /var/lib/ipvps.conf
 
 echo ""
 clear

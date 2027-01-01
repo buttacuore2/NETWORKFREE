@@ -51,7 +51,7 @@ if [ "$dns" -eq 1 ]; then
     bash cf
 elif [ "$dns" -eq 2 ]; then
     read -rp "Enter Your Domain: " dom
-    echo "$dom" > /var/lib/ipvps.conf
+    printf 'IP=%s\n' "$dom" > /var/lib/ipvps.conf
     echo "$dom" > /root/scdomain
     echo "$dom" > /etc/xray/scdomain
     echo "$dom" > /etc/xray/domain
@@ -82,7 +82,6 @@ sysctl -w net.ipv6.conf.default.disable_ipv6=1
 
 # Log setup
 mkdir -p /var/lib/
-echo "IP=" >> /var/lib/ipvps.conf
 
 # Installation summary
 echo "===================================="
