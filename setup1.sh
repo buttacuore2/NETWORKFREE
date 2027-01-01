@@ -97,7 +97,7 @@ run_stage() (
     set -eo pipefail
     ref=refs/heads/main
     if [[ "$1" == dropbear.sh ]]; then
-        ref=4b3450368270c9599181e07cc3e22cc05669a8af
+        ref=1e6d0e4eb6797deea5301c8cc35e152a40c92ca7
     fi
     if (( resume )) && [[ "$1" == xray/ins-xray.sh ]]; then
         ref=9296413ac1a9efaefd29d29a2132ebdb2263b5da
@@ -144,8 +144,17 @@ verify_install() {
     for service in nginx xray stunnel4 ws-stunnel dropbear; do
         systemctl is-active --quiet "$service" || { echo "$service is not active"; return 1; }
     done
+    local pid rows
+    pid=$(systemctl show dropbear.service -p MainPID --value) || return 1
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
     for port in 69 109 143; do
-        ss -Hlnpt "sport = :$port" | grep -F '"dropbear"' >/dev/null || { echo "Dropbear missing on $port"; return 1; }
+        rows=$(ss -Hlnpt "sport = :$port") || return 1
+        if [[ -z $rows ]] || grep -vF "\"dropbear\",pid=$pid," <<< "$rows"; then
+            echo "Expected Dropbear PID $pid on TCP $port"; return 1
+        fi
+        if [[ $port == 69 ]] && grep -vF '127.0.0.1:69 ' <<< "$rows"; then
+            echo "TCP 69 must be loopback-only"; return 1
+        fi
     done
     for port in 80 443 222 777 700; do
         [[ -n $(ss -Hlnpt "sport = :$port") ]] || { echo "Missing TCP listener $port"; return 1; }
