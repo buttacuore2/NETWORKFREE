@@ -8,11 +8,15 @@ Nginx stream accepts TCP 443 and forwards to a dedicated HAProxy process on loop
 
 Use SSH over TLS, port 443, no WebSocket or HTTP payload. Use the existing web DNS name for certificate validation, even when the client omits SNI. Direct origin connectivity is required for SSH. A normal Cloudflare HTTP proxy cannot forward this raw SSH stream. The public certificate differs from the old Stunnel certificate. Pinned clients must account for that. Stunnel certificate replacement requires updating the router trust anchor. A Certbot hook reloads the router when the web certificate renews.
 
+## Existing active v2 migrations
+
+Download the current helper below and run `python3 -I /root/nf443-shared.py ports` instead of applying again. This updates only the SSH and trial account port display and stores rollback metadata. Use the updated helper for rollback. New migrations add 443 automatically. Direct Stunnel ports 222 and 777 remain enabled, subject to firewall and NAT policy.
+
 ## Operator steps on Ubuntu 20.04
 
 ```bash
 cd /root
-curl -fsSLo nf443-shared.py https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/393368dd7c35795173cde87993acefeb2f418745/nf443.py
+curl -fsSLo nf443-shared.py https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/db5c6c4e7c64ddeabe523d105b18bb019d914774/nf443.py
 apt-get update && apt-get install --no-remove haproxy libnginx-mod-stream
 python3 -I nf443-shared.py check
 ```
