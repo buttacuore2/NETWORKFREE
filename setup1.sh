@@ -74,7 +74,7 @@ echo "2. Choose Your Own Domain"
 read -rp "Input 1 or 2: " dns
 if [ "$dns" -eq 1 ]; then
     # Download cf script and convert line endings
-    wget https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/refs/heads/v3-openvpn/ssh/cf
+    wget https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/refs/heads/v3.1/ssh/cf
     dos2unix cf
     bash cf
 elif [ "$dns" -eq 2 ]; then
@@ -95,7 +95,7 @@ fi
 # Fetch each installer into a fresh file, never execute a stale wget copy.
 run_stage() (
     set -eo pipefail
-    ref=refs/heads/v3-openvpn
+    ref=refs/heads/v3.1
     if [[ "$1" == dropbear.sh ]]; then
         ref=1e6d0e4eb6797deea5301c8cc35e152a40c92ca7
     fi
@@ -195,12 +195,12 @@ echo "Contact: t.me/buttacuore"
 echo "=================================================================="
 
 # Additional commands
-bash <(curl -Ls https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/refs/heads/v3-openvpn/dnsdisable.sh)
-wget -O /root/log-install.txt https://github.com/buttacuore2/NETWORKFREE/raw/refs/heads/v3-openvpn/log-install.txt
-bash <(curl -Ls https://github.com/buttacuore2/NETWORKFREE/raw/refs/heads/v3-openvpn/swap.sh)
+bash <(curl -Ls https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/refs/heads/v3.1/dnsdisable.sh)
+wget -O /root/log-install.txt https://github.com/buttacuore2/NETWORKFREE/raw/refs/heads/v3.1/log-install.txt
+bash <(curl -Ls https://github.com/buttacuore2/NETWORKFREE/raw/refs/heads/v3.1/swap.sh)
 verify_install || exit 1
 stage3=$(mktemp /root/nf-v3.XXXXXXXX) || exit 1
-curl -fsSL --retry 2 https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/v3-openvpn/ovpn/install.sh -o "$stage3" || exit 1
+curl -fsSL --retry 2 https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/v3.1/ovpn/install.sh -o "$stage3" || exit 1
 bash "$stage3" || { echo "V3 failed. Resume with bash $stage3"; exit 1; }
 if (( resume )); then
     echo "Resume finished. Check services before rebooting manually."
