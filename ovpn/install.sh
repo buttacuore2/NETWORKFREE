@@ -38,16 +38,52 @@ fi
 install -d -m 700 "$dir" /root/nf-profiles
 touch "$dir/managed"
 cd "$dir"
-if [[ ! -s server.crt ]]; then
+verify_server() {
+    openssl verify -CAfile ca.crt -purpose sslserver -verify_hostname "$host" server.crt
+}
+if [[ ! -s server.crt ]] || ! verify_server; then
+    if [[ -e /etc/openvpn/server/nf-tcp.conf || -e /etc/openvpn/server/nf-udp.conf ]]; then
+        echo "Existing deployment: refusing automatic CA replacement." >&2
+        exit 1
+    fi
+    cp -a "$dir" "$tmp/pki-before"
     (
     umask 077
-    openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -subj /CN=NF3-CA -keyout ca.key -out ca.crt -addext basicConstraints=critical,CA:TRUE
-    openssl req -new -newkey rsa:3072 -nodes -subj "/CN=$host" -keyout server.key -out server.csr
-    printf 'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:%s\n' "$host" > ext
-    openssl x509 -req -days 825 -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -extfile ext -out server.crt
+    work=$(mktemp -d "$dir/issue.XXXXXXXX")
+    cd "$work"
+    cat >openssl.cnf <<EOF
+[req]
+distinguished_name = dn
+prompt = no
+[dn]
+CN = NF3-CA
+[ca_ext]
+basicConstraints = critical,CA:TRUE,pathlen:0
+keyUsage = critical,keyCertSign,cRLSign
+subjectKeyIdentifier = hash
+[server_ext]
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature,keyEncipherment
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:$host
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always
+EOF
+    for key in ca.key server.key; do
+        if [[ ! -s $dir/$key ]]; then
+            openssl genrsa -out "$key" 3072
+            install -m 600 "$key" "$dir/$key"
+        fi
+    done
+    openssl req -config openssl.cnf -new -x509 -sha256 -days 3650 -extensions ca_ext -key "$dir/ca.key" -out ca.crt
+    openssl req -config openssl.cnf -new -sha256 -key "$dir/server.key" -subj "/CN=$host" -out server.csr
+    openssl x509 -req -sha256 -days 825 -in server.csr -CA ca.crt -CAkey "$dir/ca.key" -CAcreateserial -extfile openssl.cnf -extensions server_ext -out server.crt
+    openssl verify -check_ss_sig -CAfile ca.crt ca.crt
+    verify_server
+    for file in ca.crt server.csr server.crt; do mv "$file" "$dir/$file"; done
     )
 fi
-openssl verify -CAfile ca.crt -verify_hostname "$host" server.crt
+verify_server
 getent group nf-ovpn >/dev/null || groupadd --system nf-ovpn
 cat >/etc/pam.d/nf-ovpn <<'EOF'
 auth requisite pam_succeed_if.so uid >= 1000
