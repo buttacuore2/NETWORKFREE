@@ -91,7 +91,7 @@ frontend shared_tls
     acl ssh_client req.payload(0,4) -m str SSH-
     tcp-request content accept if {{ req.len ge 4 }}
     use_backend openssh_tls if ssh_client
-    use_backend web_h2 if http2 { req.len gt 0 }
+    use_backend web_h2 if http2 {{ req.len gt 0 }}
     use_backend web_http if {{ req.len gt 0 }}
     # Server-first SSH clients wait for a banner without sending a byte.
     default_backend openssh_tls
