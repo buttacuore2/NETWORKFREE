@@ -65,6 +65,10 @@ EOF
             mv -fT "$file" "$dest"
         done
     done
+    install -d -m 755 /var/lib/nf31-public
+    for mode in tcp udp tls ws wss; do
+        install -m 644 "$out/mobile/$mode.ovpn" "/var/lib/nf31-public/$mode.ovpn"
+    done
     echo "Mobile profiles: $out/mobile (TLS, WS and WSS require client-side wrapping)"
 )
 if [[ ${1:-} == --profiles-only ]]; then
@@ -73,11 +77,44 @@ if [[ ${1:-} == --profiles-only ]]; then
 fi
 tmp=$(mktemp -d /root/nf3.XXXXXXXX)
 echo "Installer files and backups: $tmp"
-url=https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/v3-openvpn
+url=https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/${NF_REF:-v3.1}
 for f in nf443.py ovpn/bridge.py ovpn/routes.py menu/m-sshovpn.sh ssh/usernew.sh ssh/trial.sh; do
     curl -fsSL --retry 2 "$url/$f" -o "$tmp/$(basename "$f")"
 done
 dir=/etc/openvpn/nf3
+if [[ ${1:-} == --upgrade ]]; then
+    tcp=/etc/openvpn/server/nf-tcp.conf
+    bridge=/usr/local/bin/nf-vpn-bridge.py
+    [[ -f $dir/managed && -f $tcp && -f $bridge ]]
+    python3 -I /root/nf443-shared.py route status
+    for service in nf-ovpn openvpn-server@nf-tcp nginx networkfree443; do
+        systemctl is-active --quiet "$service"
+    done
+    cp -a "$tcp" "$tmp/tcp.before"
+    cp -a "$bridge" "$tmp/bridge.before"
+    generate_profiles
+    rollback31() {
+        trap - ERR
+        echo "Restoring TCP and bridge files from $tmp" >&2
+        cp -a "$tmp/tcp.before" "$tcp"
+        cp -a "$tmp/bridge.before" "$bridge"
+        systemctl restart openvpn-server@nf-tcp nf-ovpn
+        exit 1
+    }
+    trap rollback31 ERR
+    if ! grep -Eq '^[[:space:]]*tcp-nodelay([[:space:]]|$)' "$tcp"; then
+        printf '\ntcp-nodelay\n' >> "$tcp"
+        systemctl restart openvpn-server@nf-tcp
+    fi
+    install -m 644 "$tmp/bridge.py" "$bridge"
+    systemctl restart nf-ovpn
+    sleep 2
+    for service in nf-ovpn openvpn-server@nf-tcp; do
+        systemctl is-active "$service"
+    done
+    python3 -I "$tmp/routes.py"
+    trap - ERR
+else
 if [[ ! -f $dir/managed ]]; then
     for p in /etc/openvpn/server/nf-{tcp,udp}.conf "$dir"; do
         [[ ! -e $p ]] || exit 1
@@ -161,6 +198,7 @@ for mode in tcp udp; do
     cat >"/etc/openvpn/server/nf-$mode.conf" <<EOF
 port $port
 proto $proto
+$(if [[ $mode == tcp ]]; then echo tcp-nodelay; fi)
 dev nf-$mode
 dev-type tun
 topology subnet
@@ -250,6 +288,7 @@ done
 sleep 2
 for s in openvpn-server@nf-tcp openvpn-server@nf-udp nf-ovpn; do systemctl is-active "$s" || diagnose "$s"; done
 python3 -I "$tmp/routes.py"
+fi
 for item in nf443.py:/root/nf443-shared.py m-sshovpn.sh:/usr/bin/m-sshovpn usernew.sh:/usr/bin/usernew trial.sh:/usr/bin/trial; do
     dst=${item#*:}
     if [[ -e $dst ]]; then cp -a "$dst" "$tmp/$(basename "$dst").bak"; fi
