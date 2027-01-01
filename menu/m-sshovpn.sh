@@ -13,7 +13,7 @@ echo -e " [\e[36m•3\e[0m] Renew SSH & WS Account         [\e[36m•10\e[0m] Us
 echo -e " [\e[36m•4\e[0m] Delete SSH & WS Account        [\e[36m•11\e[0m] Change Banner SSH"
 echo -e " [\e[36m•5\e[0m] Check User Login SSH & WS      [\e[36m•12\e[0m] Set Lock User "
 echo -e " [\e[36m•6\e[0m] List Member SSH & WS           [\e[36m•13\e[0m] Set Unlock User "
-echo -e " [7] Delete User Expired SSH & WS     [14] SSH SSL/TLS 443 Routing"
+echo -e " [\e[36m•7\e[0m] Delete User Expired SSH & WS   [\e[36m•14\e[0m] SSH SSL/TLS 443 Routing"
 echo -e " [\e[31m•0\e[0m] ACK TO NT MENU                 [\e[36m•13\e[0m]Press x or [ Ctrl+C ] • To-Exit \033[0m "
 echo ""
 echo -e "\e[33m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
