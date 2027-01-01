@@ -14,16 +14,26 @@ if [ "$(systemd-detect-virt)" == "openvz" ]; then
     exit 1
 fi
 
+umask 022
+if [[ "$1" != --resume-config ]]; then
 for existing in /etc/xray/config.json /etc/xray/xray.crt /etc/xray/xray.key /etc/nginx/conf.d/xray.conf; do
     if [[ -e $existing || -L $existing ]]; then
         echo "Fresh installs only. Existing $existing detected, stopping to protect accounts and TLS." >&2
         exit 1
     fi
 done
+fi
 
 resume=0
-if [[ "$1" == "--resume-xray" ]]; then
+if [[ "$1" == "--resume-xray" || "$1" == "--resume-config" ]]; then
     resume=1
+    if [[ "$1" == "--resume-config" ]]; then
+        resume=2
+        [[ -s /etc/xray/config.json && ! -e /root/log-install.txt ]] || {
+            echo "Expected partial installation before the final service summary."
+            exit 1
+        }
+    fi
     [[ -s /etc/xray/domain && -s /etc/nginx/conf.d/vps.conf && -s /etc/stunnel/stunnel.conf ]] || {
         echo "Incomplete SSH stage or missing domain. Cannot resume." >&2
         exit 1
@@ -87,7 +97,7 @@ run_stage() (
     set -eo pipefail
     ref=refs/heads/main
     if (( resume )) && [[ "$1" == xray/ins-xray.sh ]]; then
-        ref=8704d0ad943cca85c6435507ddcada53d4150255
+        ref=9296413ac1a9efaefd29d29a2132ebdb2263b5da
     fi
     stage=$(mktemp)
     trap 'rm -f "$stage"' EXIT
@@ -95,7 +105,11 @@ run_stage() (
     test -s "$stage"
     sed -i 's/\r$//' "$stage"
     bash -n "$stage"
-    bash "$stage"
+    if (( resume == 2 )) && [[ "$1" == xray/ins-xray.sh ]]; then
+        bash "$stage" --resume-config
+    else
+        bash "$stage"
+    fi
 )
 for part in ssh/ssh-vpn.sh xray/ins-xray.sh sshws/insshws.sh; do
     if (( resume )) && [[ "$part" == ssh/ssh-vpn.sh ]]; then continue; fi
