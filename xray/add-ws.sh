@@ -2,7 +2,10 @@
 MYIP=$(wget -qO- ipv4.icanhazip.com);
 echo "Checking VPS"
 clear
-source /var/lib/ipvps.conf
+IP=""
+if [[ -r /var/lib/ipvps.conf ]]; then
+    IP="$(sed -n 's/^IP=//p' /var/lib/ipvps.conf | sed -n '/./{p;q;}')"
+fi
 if [[ "$IP" = "" ]]; then
 domain=$(cat /etc/xray/domain)
 else
