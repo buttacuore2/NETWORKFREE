@@ -1,26 +1,38 @@
-# NETWORKFREE v2 · Shared TCP 443 (experimental)
+# NETWORKFREE v2 · Experimental shared TCP 443
 
-Upgrade an existing working v1 installation. The v1 installer below still provisions port 222. The separate migration moves the OpenSSH TLS listener from 222 to 443. The SSH protocol and credentials stay the same.
+This branch adds a migration for a running v1 host. The v1 installer below still installs v1. Keep an OpenSSH management session on port 22, console access and a VM snapshot. Do not run an earlier SNI-based migration at the same time.
 
-1. Point a dedicated DNS-only A record to the server. Keep the current web hostname for WebSocket and gRPC. Ensure TCP 80 and 443 reach the origin.
-2. Keep an OpenSSH session on port 22. Use a snapshot. A Stunnel restart can disconnect existing TLS sessions.
-3. Run as root on Ubuntu 20.04. Replace the example SSH hostname.
+## How traffic is handled
+
+Nginx stream accepts TCP 443 and forwards to a dedicated HAProxy process on loopback with the peer address. HAProxy presents the existing web certificate and inspects the first decrypted bytes. SSH identification or a silent client after a three-second inspection window goes through a separate TLS connection to the existing Stunnel service on 127.0.0.1:222. HTTP/2 and HTTP/1.1 data go back over TLS to local Nginx on 18443 with the corresponding ALPN and PROXY header. The web routes and TCP 80 stay in use. No SNI match is required.
+
+Use SSH over TLS, port 443, no WebSocket or HTTP payload. Use the existing web DNS name for certificate validation, even when the client omits SNI. Direct origin connectivity is required for SSH. A normal Cloudflare HTTP proxy cannot forward this raw SSH stream. The public certificate differs from the old Stunnel certificate. Pinned clients must account for that. Stunnel certificate replacement requires updating the router trust anchor. A Certbot hook reloads the router when the web certificate renews.
+
+## Operator steps on Ubuntu 20.04
 
 ```bash
 cd /root
-curl -fsSLo nf443.py https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/aa1276df08b95ab6f8fb4a83804ca6e347d18e50/nf443.py
-python3 -I nf443.py check ssh.example.org
+curl -fsSLo nf443-shared.py https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/6fa6002855883dfcdd45550fdb127b0229b89727/nf443.py
+apt-get update && apt-get install --no-remove haproxy libnginx-mod-stream
+python3 -I nf443-shared.py check
 ```
 
-If the stream module is missing, install the matching Ubuntu libnginx-mod-stream package and repeat the check. After a successful check and DNS setup:
+Review package changes. Only proceed if the baseline passes. The dedicated service is networkfree443.service. It does not overwrite the system haproxy.cfg. No DNS modifications or new certificate requests are made.
 
 ```bash
-python3 -I nf443.py apply ssh.example.org --issue && python3 -I nf443.py test
+python3 -I /root/nf443-shared.py apply
+python3 -I /root/nf443-shared.py test
 ```
 
-Set the client to SSH over TLS, port 443, using the dedicated name as host and SNI. Keep certificate verification enabled. No WebSocket or HTTP payload. Clients without matching SNI reach the original web service. Port 777 stays unchanged.
+Apply checks the old routes first and runs a preview on 127.0.0.1:14443 before changing the public listener. Local probes check WS handshakes, gRPC responses, and SSH greetings with no SNI, both client-first and server-first. Test authenticated sessions remotely as well. This integration has not been tested on the target host. Very slow HTTP clients sending no data for three seconds may be treated as SSH. HTTPS logs for proxied domains may show the proxy IP.
 
-Backups are under /var/backups/networkfree443. To restore port 222 use `python3 -I /root/nf443.py rollback`. This does not revoke certificates or change DNS. Local probes do not confirm external authentication. Verify with a real client. The v2 integration has not been tested on the target VPS.
+On failure the tool attempts to restore the saved configuration. Backups are in /var/backups/networkfree443. To revert manually:
+
+```bash
+python3 -I /root/nf443-shared.py rollback
+```
+
+The original 222 port stays available. Rollback retains installed packages and refuses to discard manual changes to managed files.
 
 ---
 
