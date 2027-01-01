@@ -151,9 +151,12 @@ EOF
 done
 cat >/usr/local/sbin/nf-vpn-net <<'NET'
 #!/bin/bash
-set -eu
+set -Eeu -o pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+trap 'echo "Network setup failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 wan=$(ip -4 route get 1.1.1.1 | awk 'NR==1 {for(i=1;i<NF;i++) if($i=="dev") print $(i+1)}')
-test -n "$wan"
+[[ -n $wan ]] || { echo "No IPv4 egress interface"; exit 1; }
+echo "VPN egress: $wan"
 sysctl -w net.ipv4.ip_forward=1
 rule() {
     local table=$1 chain=$2
@@ -170,13 +173,23 @@ done
 NET
 chmod 755 /usr/local/sbin/nf-vpn-net
 install -m 644 "$tmp/bridge.py" /usr/local/bin/nf-vpn-bridge.py
+cat >/etc/systemd/system/nf-ovpn-net.service <<'UNIT'
+[Unit]
+Description=NETWORKFREE OpenVPN IPv4 forwarding and NAT
+Wants=network-online.target
+After=network-online.target netfilter-persistent.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nf-vpn-net
+RemainAfterExit=yes
+UNIT
 cat >/etc/systemd/system/nf-ovpn.service <<'UNIT'
 [Unit]
-After=network-online.target openvpn-server@nf-tcp.service openvpn-server@nf-udp.service
+Requires=nf-ovpn-net.service
+After=nf-ovpn-net.service network-online.target openvpn-server@nf-tcp.service openvpn-server@nf-udp.service
 Wants=network-online.target openvpn-server@nf-tcp.service openvpn-server@nf-udp.service
 [Service]
 DynamicUser=yes
-ExecStartPre=+/usr/local/sbin/nf-vpn-net
 ExecStart=/usr/bin/python3 -I /usr/local/bin/nf-vpn-bridge.py
 Restart=on-failure
 RestartSec=5
@@ -184,12 +197,17 @@ RestartSec=5
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
+diagnose() {
+    journalctl -b -u "$1" -n 35 --no-pager || true
+    exit 1
+}
+systemctl restart nf-ovpn-net || diagnose nf-ovpn-net
 for s in openvpn-server@nf-tcp openvpn-server@nf-udp nf-ovpn; do
     systemctl enable "$s"
-    systemctl restart "$s"
+    systemctl restart "$s" || diagnose "$s"
 done
 sleep 2
-for s in openvpn-server@nf-tcp openvpn-server@nf-udp nf-ovpn; do systemctl is-active "$s"; done
+for s in openvpn-server@nf-tcp openvpn-server@nf-udp nf-ovpn; do systemctl is-active "$s" || diagnose "$s"; done
 python3 -I "$tmp/routes.py"
 for item in nf443.py:/root/nf443-shared.py m-sshovpn.sh:/usr/bin/m-sshovpn usernew.sh:/usr/bin/usernew trial.sh:/usr/bin/trial; do
     dst=${item#*:}
