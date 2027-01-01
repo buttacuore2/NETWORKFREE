@@ -21,6 +21,17 @@ for existing in /etc/xray/config.json /etc/xray/xray.crt /etc/xray/xray.key /etc
     fi
 done
 
+resume=0
+if [[ "$1" == "--resume-xray" ]]; then
+    resume=1
+    [[ -s /etc/xray/domain && -s /etc/nginx/conf.d/vps.conf && -s /etc/stunnel/stunnel.conf ]] || {
+        echo "Incomplete SSH stage or missing domain. Cannot resume." >&2
+        exit 1
+    }
+    systemctl is-active --quiet stunnel4 || exit 1
+    cd "$(mktemp -d /root/networkfree-resume.XXXXXXXX)" || exit 1
+    echo "Resuming Xray for $(cat /etc/xray/domain). No automatic reboot."
+else
 # Create necessary directories and files
 mkdir -p /etc/xray /etc/v2ray
 touch /etc/xray/domain /etc/v2ray/domain /etc/xray/scdomain /etc/v2ray/scdomain
@@ -69,18 +80,26 @@ else
     exit 1
 fi
 
+fi
+
 # Fetch each installer into a fresh file, never execute a stale wget copy.
 run_stage() (
     set -eo pipefail
+    ref=refs/heads/main
+    if (( resume )) && [[ "$1" == xray/ins-xray.sh ]]; then
+        ref=8704d0ad943cca85c6435507ddcada53d4150255
+    fi
     stage=$(mktemp)
     trap 'rm -f "$stage"' EXIT
-    curl -fsSL --retry 2 --max-time 120 -o "$stage" "https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/refs/heads/main/$1"
+    curl -fsSL --retry 2 --max-time 120 -o "$stage" "https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/$ref/$1"
     test -s "$stage"
     sed -i 's/\r$//' "$stage"
     bash -n "$stage"
     bash "$stage"
 )
 for part in ssh/ssh-vpn.sh xray/ins-xray.sh sshws/insshws.sh; do
+    if (( resume )) && [[ "$part" == ssh/ssh-vpn.sh ]]; then continue; fi
+    echo "Starting $part"
     run_stage "$part"
     result=$?
     if (( result != 0 )); then
@@ -149,6 +168,10 @@ bash <(curl -Ls https://github.com/buttacuore2/NETWORKFREE/raw/refs/heads/main/s
 sudo systemctl start dropbear
 sudo systemctl enable dropbear
 verify_install || exit 1
+if (( resume )); then
+    echo "Resume finished. Check services before rebooting manually."
+    exit 0
+fi
 # Cleanup and reboot
 rm -f /root/setup.sh /root/ins-xray.sh /root/insshws.sh cf ssh-vpn.sh ins-xray.sh insshws.sh
 echo "Auto reboot in 40 seconds..."
