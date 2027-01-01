@@ -1,4 +1,4 @@
-"""Loopback only. Both transports have a fixed OpenVPN destination."""
+"""Fixed loopback destinations. Root preserves V3 raw SSH upgrades."""
 import asyncio
 import websockets
 
@@ -18,10 +18,36 @@ async def bridge(peer, path=None):
     try:
         if raw:
             head = await asyncio.wait_for(peer.readuntil(b'\r\n\r\n'), 8)
-            if not head.startswith(b'GET /ovpn '):
+            target = head.split(b' ', 2)[1].split(b'?', 1)[0]
+            if not head.startswith(b'GET ') or target not in (b'/', b'/ssh', b'/ovpn'):
                 return
             path.write(b'HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n')
-        reader, writer = await asyncio.open_connection('127.0.0.1', 1194)
+            await path.drain()
+        else:
+            target = path.split('?', 1)[0].encode()
+            if target not in (b'/ovpn', b'/ssh'):
+                await peer.close(code=1008)
+                return
+
+        port = 1194 if target == b'/ovpn' else 69
+        prefix = b''
+        if target == b'/':
+            # Server-first SSH needs a banner. Buffer fragmented client prefixes.
+            try:
+                prefix = await asyncio.wait_for(peer.readexactly(3), 1.5)
+            except asyncio.TimeoutError:
+                # StreamReader retains bytes consumed by an incomplete read.
+                pass
+            except asyncio.IncompleteReadError:
+                return
+            if (prefix and 14 <= int.from_bytes(prefix[:2], 'big') <= 4096
+                    and prefix[2] in (0x38, 0x50)):
+                port = 1194
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection('127.0.0.1', port), 5)
+        if prefix:
+            writer.write(prefix)
+            await writer.drain()
 
         async def upstream(data):
             writer.write(data)
