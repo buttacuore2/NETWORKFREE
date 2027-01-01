@@ -1,4 +1,13 @@
 #!/bin/bash
+umask 022
+if [[ "$1" == --resume-config ]]; then
+    set -eo pipefail
+    bin=/usr/local/bin/xray
+    for required in /etc/xray/{domain,config.json,xray.crt,xray.key} /etc/nginx/conf.d/xray.conf /etc/systemd/system/xray.service; do
+        [[ -s "$required" ]] || { echo "Missing $required"; exit 1; }
+    done
+    echo "Keeping existing Xray configuration and certificates"
+else
 for existing in /etc/xray/config.json /etc/xray/xray.crt /etc/xray/xray.key /etc/nginx/conf.d/xray.conf; do
     if [[ -e $existing || -L $existing ]]; then
         echo "Fresh installs only. Existing $existing detected, stopping to protect accounts and TLS." >&2
@@ -149,6 +158,7 @@ mkdir -p /home/vps/public_html
 # set uuid
 uuid=$(cat /proc/sys/kernel/random/uuid)
 # xray config
+umask 077
 cat > /etc/xray/config.json << END
 {
   "log" : {
@@ -402,6 +412,7 @@ cat > /etc/xray/config.json << END
   }
 }
 END
+umask 022
 cat <<EOF> /etc/systemd/system/xray.service
 [Unit]
 Description=Xray Service
@@ -550,6 +561,15 @@ sed -i '$ igrpc_set_header Host \$http_host;' /etc/nginx/conf.d/xray.conf
 sed -i '$ igrpc_pass grpc://127.0.0.1:30310;' /etc/nginx/conf.d/xray.conf
 sed -i '$ i}' /etc/nginx/conf.d/xray.conf
 
+fi
+umask 022
+[[ ! -L /etc/xray && -f /etc/xray/config.json && ! -L /etc/xray/config.json ]] || exit 1
+chown root:www-data /etc/xray /etc/xray/config.json
+chmod 0750 /etc/xray
+chmod 0640 /etc/xray/config.json
+# Allow Nginx workers to traverse the ACME webroot after a restrictive umask.
+mkdir -p /var/lib/networkfree443/acme/.well-known/acme-challenge
+chmod 0755 /var/lib/networkfree443 /var/lib/networkfree443/acme /var/lib/networkfree443/acme/.well-known /var/lib/networkfree443/acme/.well-known/acme-challenge
 echo -e "$yell[SERVICE]$NC Restart All service"
 systemctl daemon-reload
 runuser -u www-data -- "$bin" run -test -config /etc/xray/config.json
@@ -600,7 +620,7 @@ yellow() { echo -e "\\033[33;1m${*}\\033[0m"; }
 yellow "xray/Vmess"
 yellow "xray/Vless"
 
-mv /root/domain /etc/xray/ 
+if [[ "$1" != --resume-config ]]; then mv /root/domain /etc/xray/; fi
 if [ -f /root/scdomain ];then
 rm /root/scdomain > /dev/null 2>&1
 fi
