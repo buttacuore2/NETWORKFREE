@@ -34,7 +34,7 @@ sleep 0.5
 echo Setting Password: $Pass
 sleep 0.5
 clear
-useradd -e `date -d "$masaaktif days" +"%Y-%m-%d"` -s /bin/false -M $Login
+useradd -e `date -d "$masaaktif days" +"%Y-%m-%d"` -s /bin/false -G nf-ovpn -M -- "$Login" || exit 1
 exp="$(chage -l $Login | grep "Account expires" | awk -F": " '{print $2}')"
 echo -e "$Pass\n$Pass\n"|passwd $Login &> /dev/null
 PID=`ps -ef |grep -v grep | grep sshws |awk '{print $2}'`
@@ -55,6 +55,8 @@ echo -e "SSH WS     : $portsshws"
 echo -e "SSH SSL WS : $wsssl"
 echo -e "SSL/TLS    :$ssl"
 echo -e "UDPGW      : 7100-7900"
+echo "OVPN        : TCP 1194 | UDP 2200 | TLS 443"
+echo "OVPN /ovpn  : WS 80 | WSS 443"
 echo -e "\033[0;34m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
 echo -e "Payload WSS"
 echo -e "GET wss://isi_bug_disini HTTP/1.1[crlf]Host: ${domen}[crlf]Upgrade: websocket[crlf][crlf]"
@@ -80,6 +82,8 @@ echo -e "SSH WS     : $portsshws"
 echo -e "SSH SSL WS : $wsssl"
 echo -e "SSL/TLS    :$ssl"
 echo -e "UDPGW      : 7100-7900"
+echo "OVPN        : TCP 1194 | UDP 2200 | TLS 443"
+echo "OVPN /ovpn  : WS 80 | WSS 443"
 echo -e "\033[0;34m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
 echo -e "Payload WSS"
 echo -e "GET wss://isi_bug_disini HTTP/1.1[crlf]Host: ${domen}[crlf]Upgrade: websocket[crlf][crlf]"
