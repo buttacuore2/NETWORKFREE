@@ -89,6 +89,44 @@ location = /%s.ovpn {
 }
 """ % (mode, mode, mode)
     candidate += '# NF31 END\n'
+# Legacy GET upgrades can use an absolute ws(s) URI and a custom
+# Upgrade token. Normalize the upstream URI, never the destination host.
+# Keep ordinary HTTP, exact Xray routes and framed /ovpn and /ssh intact.
+if '# NF31 flexible GET' not in candidate:
+    import re
+    for endpoint in ('/ovpn', '/ssh'):
+        start = candidate.index('location = ' + endpoint + ' {')
+        end = candidate.index('\n}', start)
+        block = candidate[start:end]
+        guard = 'if ($http_upgrade !~* "^websocket$") { return 426; }'
+        if guard not in block or '127.0.0.1:$vpn_port;' not in block:
+            raise SystemExit('Unexpected route ' + endpoint)
+        block = block.replace(guard, 'if ($http_upgrade = "") { return 426; }')
+        block = block.replace('127.0.0.1:$vpn_port;', '127.0.0.1:$vpn_port' + endpoint + ';')
+        candidate = candidate[:start] + block + candidate[end:]
+    # Both the root and otherwise unmatched paths use the existing
+    # raw SSH/OpenVPN classifier. Do not pass arbitrary paths to it.
+    for pattern, previous in (
+        (r'(?m)^location = /\s*\{', 'proxy_pass http://127.0.0.1:$root_port;'),
+        (r'(?m)^location /\s*\{', 'proxy_pass http://127.0.0.1:700;'),
+    ):
+        match = re.search(pattern, candidate)
+        if not match:
+            raise SystemExit('Missing default location')
+        start = match.end()
+        end = candidate.index('\n}', start)
+        block = candidate[start:end]
+        if previous not in block:
+            raise SystemExit('Unexpected default proxy')
+        if '$root_port' in previous:
+            block = block[block.index(previous):]
+        block = block.replace(previous, """
+    set $nf_target "700$request_uri";
+    set $nf_upgrade "$request_method:$http_upgrade";
+    if ($nf_upgrade ~ "^GET:.+") { set $nf_target "701/"; }
+    proxy_pass http://127.0.0.1:$nf_target;""")
+        candidate = candidate[:start] + block + candidate[end:]
+    candidate += '# NF31 flexible GET\n'
 if candidate == old and updated == orig:
     raise SystemExit(0)
 backup = Path(tempfile.mkdtemp(dir=state.parent, prefix='before-ovpn-'))
