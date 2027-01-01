@@ -14,6 +14,13 @@ if [ "$(systemd-detect-virt)" == "openvz" ]; then
     exit 1
 fi
 
+for existing in /etc/xray/config.json /etc/xray/xray.crt /etc/xray/xray.key /etc/nginx/conf.d/xray.conf; do
+    if [[ -e $existing || -L $existing ]]; then
+        echo "Fresh installs only. Existing $existing detected, stopping to protect accounts and TLS." >&2
+        exit 1
+    fi
+done
+
 # Create necessary directories and files
 mkdir -p /etc/xray /etc/v2ray
 touch /etc/xray/domain /etc/v2ray/domain /etc/xray/scdomain /etc/v2ray/scdomain
@@ -62,18 +69,25 @@ else
     exit 1
 fi
 
-# Install services
-wget -q https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/refs/heads/main/ssh/ssh-vpn.sh
-dos2unix ssh-vpn.sh
-bash ssh-vpn.sh
-
-wget -q https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/refs/heads/main/xray/ins-xray.sh
-dos2unix ins-xray.sh
-bash ins-xray.sh
-
-wget -q https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/refs/heads/main/sshws/insshws.sh
-dos2unix insshws.sh
-bash insshws.sh
+# Fetch each installer into a fresh file, never execute a stale wget copy.
+run_stage() (
+    set -eo pipefail
+    stage=$(mktemp)
+    trap 'rm -f "$stage"' EXIT
+    curl -fsSL --retry 2 --max-time 120 -o "$stage" "https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/refs/heads/main/$1"
+    test -s "$stage"
+    sed -i 's/\r$//' "$stage"
+    bash -n "$stage"
+    bash "$stage"
+)
+for part in ssh/ssh-vpn.sh xray/ins-xray.sh sshws/insshws.sh; do
+    run_stage "$part"
+    result=$?
+    if (( result != 0 )); then
+        echo "Installation failed in $part. Automatic reboot cancelled." >&2
+        exit "$result"
+    fi
+done
 
 # Setup environment for auto-reboot
 ln -fs /usr/share/zoneinfo/Africa/Casablanca /etc/localtime
@@ -82,6 +96,17 @@ sysctl -w net.ipv6.conf.default.disable_ipv6=1
 
 # Log setup
 mkdir -p /var/lib/
+
+verify_install() {
+    local service port
+    for service in nginx xray stunnel4 ws-stunnel; do
+        systemctl is-active --quiet "$service" || { echo "$service is not active"; return 1; }
+    done
+    for port in 80 443 222 777 700; do
+        [[ -n $(ss -Hlnpt "sport = :$port") ]] || { echo "Missing TCP listener $port"; return 1; }
+    done
+}
+verify_install || exit 1
 
 # Installation summary
 echo "===================================="
@@ -123,6 +148,7 @@ bash <(curl -Ls https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/refs/h
 bash <(curl -Ls https://github.com/buttacuore2/NETWORKFREE/raw/refs/heads/main/swap.sh)
 sudo systemctl start dropbear
 sudo systemctl enable dropbear
+verify_install || exit 1
 # Cleanup and reboot
 rm -f /root/setup.sh /root/ins-xray.sh /root/insshws.sh cf ssh-vpn.sh ins-xray.sh insshws.sh
 echo "Auto reboot in 40 seconds..."
