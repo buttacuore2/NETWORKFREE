@@ -22,6 +22,17 @@ if [[ -f $unit ]]; then cp -a "$unit" "$backup/local.service"; fi
 systemctl cat dropbear > "$backup/previous-unit.txt"
 banner=''
 if [[ -s /etc/issue.net ]]; then banner='-b /etc/issue.net'; fi
+# Stop the old daemon while systemd still has its original unit and PID tracking.
+systemctl stop dropbear.service
+for port in 69 109 143; do
+    rows=$(ss -Hlnpt "sport = :$port")
+    if [[ -n $rows ]]; then
+        echo "Listener remains after stop. Inspect it from OpenSSH before retrying." >&2
+        echo "$rows" >&2
+        systemctl start dropbear.service || true
+        exit 1
+    fi
+done
 cat > "$unit" <<UNIT
 # NETWORKFREE managed
 [Unit]
@@ -56,8 +67,19 @@ systemctl reset-failed dropbear.service || true
 systemctl restart dropbear.service || fail
 sleep 2
 systemctl is-active --quiet dropbear.service || fail
+main_pid=$(systemctl show dropbear.service -p MainPID --value) || fail
+[[ $main_pid =~ ^[1-9][0-9]*$ ]] || fail
 for port in 69 109 143; do
-    ss -Hlnpt "sport = :$port" | grep -F '"dropbear"' || fail
+    rows=$(ss -Hlnpt "sport = :$port") || fail
+    if [[ -z $rows ]] || grep -vF "\"dropbear\",pid=$main_pid," <<< "$rows"; then
+        echo "Expected Dropbear PID $main_pid on TCP $port" >&2
+        fail
+    fi
+    if [[ $port == 69 ]] && grep -vF '127.0.0.1:69 ' <<< "$rows"; then
+        echo "TCP 69 must be loopback-only" >&2
+        fail
+    fi
+    echo "$rows"
 done
 systemctl enable dropbear.service
 echo "Dropbear ready on local 69 and TCP 109, 143."
