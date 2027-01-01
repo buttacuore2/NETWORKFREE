@@ -12,7 +12,7 @@ Use SSH over TLS, port 443, no WebSocket or HTTP payload. Use the existing web D
 
 ```bash
 cd /root
-curl -fsSLo nf443-shared.py https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/6fa6002855883dfcdd45550fdb127b0229b89727/nf443.py
+curl -fsSLo nf443-shared.py https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/393368dd7c35795173cde87993acefeb2f418745/nf443.py
 apt-get update && apt-get install --no-remove haproxy libnginx-mod-stream
 python3 -I nf443-shared.py check
 ```
