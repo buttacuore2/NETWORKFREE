@@ -94,23 +94,41 @@ web=/var/lib/networkfree443/acme
 live=/etc/letsencrypt/live/$domain
 install -d -m 0755 "$web/.well-known/acme-challenge"
 if [[ ! -s "$live/fullchain.pem" ]]; then
-    # Serve HTTP-01 before enabling TLS. Keep the same webroot after issuance.
-    bootstrap=/etc/nginx/conf.d/networkfree-bootstrap.conf
-    [[ ! -e $bootstrap && ! -L $bootstrap ]]
-    trap 'rm -f "$bootstrap"' EXIT
-    cat > "$bootstrap" <<HTTP
-server {
-    listen 80;
-    server_name $domain;
-    location ^~ /.well-known/acme-challenge/ { root $web; }
-    location / { return 404; }
+    # vps.conf already references the certificate on port 81. Do not load it yet.
+    if [[ -n $(ss -Hlnpt 'sport = :80') ]]; then
+        echo "TCP 80 is occupied. Check ss -lntp before retrying." >&2
+        exit 1
+    fi
+    bootstrap=$(mktemp -d /root/networkfree-http.XXXXXXXX)
+    cleanup_http() {
+        if [[ -s "$bootstrap/nginx.pid" ]]; then
+            nginx -c "$bootstrap/http.conf" -s quit || return 1
+            for n in {1..50}; do
+                [[ -e "$bootstrap/nginx.pid" ]] || break
+                sleep 0.1
+            done
+        fi
+        rm -f "$bootstrap/http.conf"
+        rmdir "$bootstrap"
+    }
+    trap cleanup_http EXIT
+    cat > "$bootstrap/http.conf" <<HTTP
+pid $bootstrap/nginx.pid;
+events {}
+http {
+    server {
+        listen 80;
+        server_name $domain;
+        location ^~ /.well-known/acme-challenge/ { root $web; }
+        location / { return 404; }
+    }
 }
 HTTP
-    nginx -t
-    systemctl reload-or-restart nginx
+    nginx -t -c "$bootstrap/http.conf"
+    nginx -c "$bootstrap/http.conf"
     certbot certonly --webroot -w "$web" --cert-name "$domain" -d "$domain"
-    rm -f "$bootstrap"
     trap - EXIT
+    cleanup_http
 fi
 openssl verify -verify_hostname "$domain" -untrusted "$live/fullchain.pem" "$live/fullchain.pem"
 test -s "$live/privkey.pem"
