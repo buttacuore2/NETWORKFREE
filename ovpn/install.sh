@@ -7,6 +7,70 @@ source /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 20.04 ]]
 host=$(cat /etc/xray/domain)
 [[ $host =~ ^[A-Za-z0-9.-]+$ ]]
+generate_profiles() (
+    cd /etc/openvpn/nf3
+    openssl verify -CAfile ca.crt -purpose sslserver -verify_hostname "$host" server.crt
+    umask 077
+    out=/root/nf-profiles
+    install -d -m 700 "$out" "$out/mobile"
+    saved=$(mktemp -d /root/nf-profiles-backup.XXXXXXXX)
+    cp -a "$out/." "$saved/"
+    echo "Previous profiles: $saved"
+    for mode in tcp udp tls ws wss; do
+        proto=tcp-client
+        port=1194
+        note="Direct TCP"
+        case $mode in
+            udp) proto=udp; port=2200; note="Direct UDP" ;;
+            tls) port=443; note="Requires app TLS wrapping to $host:443" ;;
+            ws) port=80; note="Requires app WebSocket upgrade at /ovpn" ;;
+            wss) port=443; note="Requires app TLS and WebSocket upgrade at /ovpn" ;;
+        esac
+        for kind in desktop mobile; do
+            dest="$out/mobile/$mode.ovpn"
+            remote="$host $port"
+            hint="$note"
+            if [[ $kind == desktop ]]; then
+                dest="$out/$mode.ovpn"
+                if [[ $mode != tcp && $mode != udp ]]; then
+                    remote="127.0.0.1 11194"
+                    hint="Run client.py $mode $host on this device"
+                fi
+            fi
+            file=$(mktemp "$out/.profile.XXXXXXXX")
+            {
+                echo "# $mode - $hint"
+                cat <<EOF
+client
+dev tun
+proto $proto
+remote $remote
+nobind
+setenv CLIENT_CERT 0
+auth-user-pass
+auth-nocache
+remote-cert-tls server
+verify-x509-name $host name
+tls-version-min 1.2
+cipher AES-256-GCM
+auth SHA256
+<ca>
+EOF
+                openssl x509 -in ca.crt -outform PEM
+                echo '</ca>'
+                if [[ $remote == "127.0.0.1 11194" ]]; then
+                    echo "route $host 255.255.255.255 net_gateway"
+                fi
+            } >"$file"
+            mv -fT "$file" "$dest"
+        done
+    done
+    echo "Mobile profiles: $out/mobile (TLS, WS and WSS require client-side wrapping)"
+)
+if [[ ${1:-} == --profiles-only ]]; then
+    generate_profiles
+    exit 0
+fi
 tmp=$(mktemp -d /root/nf3.XXXXXXXX)
 echo "Installer files and backups: $tmp"
 url=https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/v3-openvpn
@@ -119,36 +183,7 @@ persist-tun
 verb 3
 EOF
 done
-for mode in tcp udp tls ws wss; do
-    proto=tcp-client; remote="$host 1194"
-    case $mode in
-        udp) proto=udp; remote="$host 2200" ;;
-        tls|ws|wss) remote="127.0.0.1 11194" ;;
-    esac
-    {
-    echo "# $mode - TLS/WS/WSS require a separate local TCP wrapper on 11194"
-    cat <<EOF
-client
-dev tun
-proto $proto
-remote $remote
-nobind
-auth-user-pass
-auth-nocache
-remote-cert-tls server
-verify-x509-name $host name
-tls-version-min 1.2
-cipher AES-256-GCM
-auth SHA256
-<ca>
-EOF
-    cat ca.crt
-    echo '</ca>'
-    if [[ $remote == "127.0.0.1 11194" ]]; then
-        echo "route $host 255.255.255.255 net_gateway"
-    fi
-    } >"/root/nf-profiles/$mode.ovpn"
-done
+generate_profiles
 cat >/usr/local/sbin/nf-vpn-net <<'NET'
 #!/bin/bash
 set -Eeu -o pipefail
