@@ -1,0 +1,161 @@
+#!/bin/bash
+set -Eeuo pipefail
+trap 'echo "OpenVPN installation stopped at line $LINENO" >&2' ERR
+cd /root
+[[ $EUID == 0 && -c /dev/net/tun && $(uname -m) == x86_64 ]]
+source /etc/os-release
+[[ $ID == ubuntu && $VERSION_ID == 20.04 ]]
+host=$(cat /etc/xray/domain)
+[[ $host =~ ^[A-Za-z0-9.-]+$ ]]
+tmp=$(mktemp -d /root/nf3.XXXXXXXX)
+echo "Installer files and backups: $tmp"
+url=https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/v3-openvpn
+for f in nf443.py ovpn/bridge.py ovpn/routes.py menu/m-sshovpn.sh ssh/usernew.sh ssh/trial.sh; do
+    curl -fsSL --retry 2 "$url/$f" -o "$tmp/$(basename "$f")"
+done
+dir=/etc/openvpn/nf3
+if [[ ! -f $dir/managed ]]; then
+    for p in /etc/openvpn/server/nf-{tcp,udp}.conf "$dir"; do
+        [[ ! -e $p ]] || exit 1
+    done
+    [[ -z $(ss -Hlnut 'sport = :1194 or sport = :2200 or sport = :701 or sport = :702') ]] || { echo "Port conflict"; exit 1; }
+    python3 - <<'PY'
+import ipaddress, subprocess
+for row in subprocess.check_output(['ip','-4','route'],text=True).splitlines():
+    try:
+        net=ipaddress.ip_network(row.split()[0],strict=False)
+    except ValueError:
+        continue
+    if net.prefixlen and any(net.overlaps(ipaddress.ip_network(n)) for n in ['10.20.0.0/22','10.30.0.0/22']):
+        raise SystemExit('VPN network overlaps '+row)
+PY
+fi
+apt-get update
+apt-get install --no-remove -y openvpn python3-websockets haproxy libnginx-mod-stream iptables openssl
+if [[ ! -f /var/backups/networkfree443/current.json ]]; then
+    python3 -I "$tmp/nf443.py" apply
+fi
+install -d -m 700 "$dir" /root/nf-profiles
+touch "$dir/managed"
+cd "$dir"
+if [[ ! -s server.crt ]]; then
+    (
+    umask 077
+    openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -subj /CN=NF3-CA -keyout ca.key -out ca.crt -addext basicConstraints=critical,CA:TRUE
+    openssl req -new -newkey rsa:3072 -nodes -subj "/CN=$host" -keyout server.key -out server.csr
+    printf 'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:%s\n' "$host" > ext
+    openssl x509 -req -days 825 -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -extfile ext -out server.crt
+    )
+fi
+openssl verify -CAfile ca.crt -verify_hostname "$host" server.crt
+getent group nf-ovpn >/dev/null || groupadd --system nf-ovpn
+cat >/etc/pam.d/nf-ovpn <<'EOF'
+auth requisite pam_succeed_if.so uid >= 1000
+auth requisite pam_succeed_if.so user ingroup nf-ovpn
+auth required pam_unix.so
+account required pam_unix.so
+EOF
+for mode in tcp udp; do
+    port=1194; network=10.20.0.0; proto=tcp-server
+    if [[ $mode == udp ]]; then port=2200; network=10.30.0.0; proto=udp; fi
+    cat >"/etc/openvpn/server/nf-$mode.conf" <<EOF
+port $port
+proto $proto
+dev nf-$mode
+dev-type tun
+topology subnet
+server $network 255.255.252.0
+ca $dir/ca.crt
+cert $dir/server.crt
+key $dir/server.key
+dh none
+tls-version-min 1.2
+cipher AES-256-GCM
+auth SHA256
+verify-client-cert none
+username-as-common-name
+plugin /usr/lib/x86_64-linux-gnu/openvpn/plugins/openvpn-plugin-auth-pam.so nf-ovpn
+push "redirect-gateway def1"
+push "dhcp-option DNS 1.1.1.1"
+keepalive 10 60
+persist-key
+persist-tun
+verb 3
+EOF
+done
+for mode in tcp udp tls ws wss; do
+    proto=tcp-client; remote="$host 1194"
+    case $mode in
+        udp) proto=udp; remote="$host 2200" ;;
+        tls|ws|wss) remote="127.0.0.1 11194" ;;
+    esac
+    {
+    echo "# $mode - TLS/WS/WSS require a separate local TCP wrapper on 11194"
+    cat <<EOF
+client
+dev tun
+proto $proto
+remote $remote
+nobind
+auth-user-pass
+auth-nocache
+remote-cert-tls server
+verify-x509-name $host name
+tls-version-min 1.2
+cipher AES-256-GCM
+auth SHA256
+<ca>
+EOF
+    cat ca.crt
+    echo '</ca>'
+    } >"/root/nf-profiles/$mode.ovpn"
+done
+cat >/usr/local/sbin/nf-vpn-net <<'NET'
+#!/bin/bash
+set -eu
+wan=$(ip -4 route get 1.1.1.1 | awk 'NR==1 {for(i=1;i<NF;i++) if($i=="dev") print $(i+1)}')
+test -n "$wan"
+sysctl -w net.ipv4.ip_forward=1
+rule() {
+    local table=$1 chain=$2
+    shift 2
+    iptables -w -t "$table" -C "$chain" "$@" 2>/dev/null || iptables -w -t "$table" -I "$chain" 1 "$@"
+}
+for mode in tcp udp; do
+    net=10.20.0.0/22
+    if [[ $mode == udp ]]; then net=10.30.0.0/22; fi
+    rule nat POSTROUTING -s "$net" -o "$wan" -j MASQUERADE
+    rule filter FORWARD -i "nf-$mode" -o "$wan" -s "$net" -j ACCEPT
+    rule filter FORWARD -o "nf-$mode" -i "$wan" -d "$net" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+done
+NET
+chmod 755 /usr/local/sbin/nf-vpn-net
+install -m 644 "$tmp/bridge.py" /usr/local/bin/nf-vpn-bridge.py
+cat >/etc/systemd/system/nf-ovpn.service <<'UNIT'
+[Unit]
+After=network-online.target openvpn-server@nf-tcp.service openvpn-server@nf-udp.service
+Wants=network-online.target openvpn-server@nf-tcp.service openvpn-server@nf-udp.service
+[Service]
+DynamicUser=yes
+ExecStartPre=+/usr/local/sbin/nf-vpn-net
+ExecStart=/usr/bin/python3 -I /usr/local/bin/nf-vpn-bridge.py
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+for s in openvpn-server@nf-tcp openvpn-server@nf-udp nf-ovpn; do
+    systemctl enable "$s"
+    systemctl restart "$s"
+done
+sleep 2
+for s in openvpn-server@nf-tcp openvpn-server@nf-udp nf-ovpn; do systemctl is-active "$s"; done
+python3 -I "$tmp/routes.py"
+for item in nf443.py:/root/nf443-shared.py m-sshovpn.sh:/usr/bin/m-sshovpn usernew.sh:/usr/bin/usernew trial.sh:/usr/bin/trial; do
+    dst=${item#*:}
+    if [[ -e $dst ]]; then cp -a "$dst" "$tmp/$(basename "$dst").bak"; fi
+    install -m 755 "$tmp/${item%:*}" "$dst"
+done
+python3 -I /root/nf443-shared.py ports
+echo "OpenVPN profiles in /root/nf-profiles. Use SSH menu 15 to authorize existing users."
