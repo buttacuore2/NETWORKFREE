@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Migrate NETWORKFREE's existing OpenSSH TLS listener to shared TCP 443."""
+"""Share NETWORKFREE TCP 443 with SSH/TLS without requiring SNI. Keep 222."""
 import argparse
 import datetime
 import fcntl
@@ -27,13 +27,15 @@ ROUTES = Path('/etc/nginx/networkfree-443.routes')
 HOOK = Path('/etc/letsencrypt/renewal-hooks/deploy/networkfree443')
 BACKUPS = Path('/var/backups/networkfree443')
 STATE = BACKUPS / 'current.json'
-FILES = [MAIN, SITE, ST, LOG, STREAM, ROUTES, HOOK]
-ROOT = Path('/var/lib/networkfree443/acme')
-WEB = 18443
-BRIDGE = 12443
-SSH_TLS = 12222
-
-
+WEB, BRIDGE, PREVIEW = 18443, 12443, 14443
+UNIT = Path('/etc/systemd/system/networkfree443.service')
+CFG = Path('/etc/nginx/networkfree-443.haproxy')
+CA = Path('/etc/nginx/networkfree-443.stunnel.crt')
+LOADER = Path('/usr/local/sbin/networkfree443-cert')
+PEM = '/run/networkfree443/server.pem'
+CREATED = [STREAM, ROUTES, HOOK, UNIT, CFG, CA, LOADER]
+FILES = [MAIN, SITE] + CREATED
+SERVICE = UNIT.name
 def require(ok, message):
     if not ok:
         raise RuntimeError(message)
@@ -52,51 +54,94 @@ def host(value):
     return value
 
 
-def stunnel(old, cert, key):
-    # Select by the incoming AND outgoing sockets, not by the duplicated [dropbear] label.
-    parts = re.split(r'(?m)(?=^\s*\[[^\r\n\]]+\][ \t]*$)', old, flags=0)
-    replaced = 0
-    for i, block in enumerate(parts):
-        if re.search(r'(?im)^\s*accept\s*=\s*(?:0\.0\.0\.0:)?222\s*$', block):
-            lines = [l.strip() for l in block.splitlines() if l.strip() and not l.lstrip().startswith((';','#'))]
-            require(len(lines) == 3 and lines[0].lower() == '[dropbear]'
-                    and re.fullmatch(r'connect\s*=\s*127\.0\.0\.1:22', lines[2], re.I),
-                    'The 222 block is customized or does not target OpenSSH 22.')
-            parts[i] = ('[networkfree-openssh]\n'
-                        f'accept = 127.0.0.1:{SSH_TLS}\nconnect = 127.0.0.1:22\n'
-                        f'cert = {cert}\nkey = {key}\nsslVersionMin = TLSv1.2\n\n')
-            replaced += 1
-    require(replaced == 1, 'Expected exactly one NETWORKFREE 222 -> 22 section.')
-    return ''.join(parts)
 
-
-def stream_config(ssh_name, ipv6):
-    v6 = 'listen [::]:443 ipv6only=on;' if ipv6 else ''
-    # The second loopback hop consumes PROXY v1 before stunnel sees ClientHello.
+def stream_config(ipv6, preview=False):
+    binds = 'listen 127.0.0.1:14443;' if preview else 'listen 443;'
+    if ipv6 and not preview:
+        binds += '\n        listen [::]:443 ipv6only=on;'
     return '''stream {
-    map $ssl_preread_server_name $nf443_destination {
-        @NAME@ 127.0.0.1:@BRIDGE@;
-        default 127.0.0.1:@WEB@;
-    }
     server {
-        listen 443;
-        @IPV6@
-        ssl_preread on;
-        preread_timeout 10s;
-        proxy_connect_timeout 5s;
-        proxy_timeout 1h;
+        ''' + binds + '''
         proxy_protocol on;
-        proxy_pass $nf443_destination;
-    }
-    server {
-        listen 127.0.0.1:@BRIDGE@ proxy_protocol;
-        proxy_connect_timeout 5s;
+        proxy_connect_timeout 4s;
         proxy_timeout 1h;
-        proxy_pass 127.0.0.1:@SSH@;
+        proxy_pass 127.0.0.1:12443;
     }
 }
-'''.replace('@NAME@', host(ssh_name)).replace('@BRIDGE@', str(BRIDGE)).replace('@IPV6@', v6).replace('@WEB@', str(WEB)).replace('@SSH@', str(SSH_TLS))
+'''
 
+
+def haproxy(name):
+    # Preserve HTTP/2 and HTTP/1.1 negotiation on the internal TLS leg.
+    tls = ('127.0.0.1:18443 send-proxy ssl verify required ca-file /etc/ssl/certs/ca-certificates.crt'
+           ' verifyhost ' + name + ' sni str(' + name + ') alpn ')
+    return f'''global
+    user haproxy
+    group haproxy
+    maxconn 4096
+defaults
+    mode tcp
+    timeout connect 5s
+    timeout client 1h
+    timeout server 1h
+frontend shared_tls
+    bind 127.0.0.1:12443 accept-proxy ssl crt {PEM} alpn h2,http/1.1 ssl-min-ver TLSv1.2
+    tcp-request inspect-delay 3s
+    acl http2 ssl_fc_alpn -m str h2
+    acl ssh_client req.payload(0,4) -m str SSH-
+    tcp-request content accept if {{ req.len ge 4 }}
+    use_backend openssh_tls if ssh_client
+    use_backend web_h2 if http2 { req.len gt 0 }
+    use_backend web_http if {{ req.len gt 0 }}
+    # Server-first SSH clients wait for a banner without sending a byte.
+    default_backend openssh_tls
+backend web_h2
+    server nginx_h2 {tls}h2
+backend web_http
+    server nginx_http {tls}http/1.1
+backend openssh_tls
+    server stunnel 127.0.0.1:222 ssl verify required ca-file {CA}
+'''
+
+
+def install_router(name):
+    cert = run('openssl', 'x509', '-in', '/etc/stunnel/stunnel.pem', capture=True)
+    write(CA, cert)
+    write(CFG, haproxy(name))
+    write(LOADER, '''#!/bin/sh
+set -eu
+umask 077
+cd /run/networkfree443
+cat /etc/xray/xray.crt /etc/xray/xray.key > server.pem.new
+mv -f server.pem.new server.pem
+''', 0o700)
+    write(UNIT, f'''[Unit]
+Description=NETWORKFREE shared TLS router
+After=network.target stunnel4.service
+Before=nginx.service
+[Service]
+Type=notify
+RuntimeDirectory=networkfree443
+RuntimeDirectoryMode=0700
+ExecStartPre={LOADER}
+ExecStartPre=/usr/sbin/haproxy -c -f {CFG}
+ExecStart=/usr/sbin/haproxy -Ws -f {CFG}
+ExecReload={LOADER}
+ExecReload=/usr/sbin/haproxy -c -f {CFG}
+ExecReload=/bin/kill -USR2 $MAINPID
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
+''')
+    write(HOOK, '#!/bin/sh\nset -eu\n[ "$RENEWED_LINEAGE" = "/etc/letsencrypt/live/' +
+          name + '" ] || exit 0\nsystemctl reload networkfree443.service\n', 0o755)
+    run('systemctl', 'daemon-reload')
+    try:
+        run('systemctl', 'start', SERVICE)
+    except subprocess.CalledProcessError:
+        subprocess.run(['journalctl', '-u', SERVICE, '-n', '15', '--no-pager'])
+        raise
 
 def nginx_main(old):
     require(not re.search(r'(?m)^\s*stream\s*\{', old) and str(STREAM) not in old,
@@ -129,16 +174,7 @@ def site_config(old):
     secure += (f'    listen 127.0.0.1:{WEB} ssl http2 proxy_protocol;\n'
                '    set_real_ip_from 127.0.0.1;\n    real_ip_header proxy_protocol;\n')
     end = f'    include {ROUTES};\n}}\n'
-    return plain + end + '\n' + secure + end, routes
-
-
-def acme_location(site):
-    return site.replace('server {', '''server {
-    location ^~ /.well-known/acme-challenge/ {
-        root /var/lib/networkfree443/acme;
-        default_type text/plain;
-        try_files $uri =404;
-    }''', 1)
+    return plain + end + '\n' + secure + end, routes, secure + end
 
 
 def write(path, content, default_mode=0o644):
@@ -162,14 +198,14 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
 
 
-def backup(ssh_name, web_name):
+def backup(web_name):
     BACKUPS.mkdir(parents=True, mode=0o700, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix=datetime.datetime.now().strftime('%Y%m%d-%H%M%S-'), dir=BACKUPS))
     for path in FILES:
         require(not path.is_symlink(), f'Refusing symlink {path}')
         if path.exists():
             shutil.copy2(path, directory / path.name)
-    info = dict(backup=directory.name, ssh=ssh_name, web=web_name, phase='preparing')
+    info = dict(mode='shared-v2', backup=directory.name, web=web_name, phase='preparing')
     write(STATE, json.dumps(info), 0o600)
     print('Backup:', directory, flush=True)
     return info
@@ -180,54 +216,47 @@ def reload_nginx():
     run('nginx', '-s', 'reload')
 
 
-def restart_stunnel():
-    if Path('/etc/init.d/stunnel4').exists():
-        run('/etc/init.d/stunnel4', 'restart')
-    else:
-        run('systemctl', 'restart', 'stunnel4.service')
 
 
 def restore(state, automatic=False):
+    require(state.get('mode') == 'shared-v2', 'Incompatible migration. Use its original rollback tool.')
     directory = BACKUPS / state['backup']
-    require(directory.parent == BACKUPS and (directory / MAIN.name).is_file(), 'No valid backup.')
-    if not automatic and state.get('phase') == 'active':
-        for p in FILES:
-            require(digest(p) == state['hashes'][str(p)], f'{p} changed after setup. Check backups before rollback.')
+    require(directory.parent == BACKUPS and (directory / MAIN.name).is_file(), 'Missing backup.')
+    if not automatic and state['phase'] == 'active':
+        for path in FILES:
+            require(state['hashes'][str(path)] == digest(path), f'Changed after activation: {path}. Review backup first.')
     state['phase'] = 'restoring'
-    write(STATE, json.dumps(state, indent=2), 0o600)
-    st_changed = digest(ST) != digest(directory / ST.name)
-    for p in FILES:
-        source = directory / p.name
-        if source.is_file():
-            if digest(p) != digest(source):
-                write(p, source.read_bytes(), source.stat().st_mode & 0o777)
-        elif p in (HOOK, STREAM, ROUTES) and p.exists():
-            p.unlink()
+    write(STATE, json.dumps(state), 0o600)
+    for path in (MAIN, SITE):
+        write(path, (directory / path.name).read_bytes())
     reload_nginx()
-    if st_changed or 'stunnel' not in listener(222):
-        restart_stunnel()
-    for _ in range(18):
-        if ('stunnel' in listener(222) and 'nginx' in listener(443)
-                and not any(listener(port) for port in (WEB, BRIDGE, SSH_TLS))):
+    time.sleep(1)
+    for _ in range(20):
+        if not listener(WEB) and not listener(PREVIEW) and 'nginx' in listener(443):
             break
-        time.sleep(0.4)
+        time.sleep(.4)
     else:
-        raise RuntimeError('Previous files restored. Verify Nginx and Stunnel listeners before retrying rollback.')
+        raise RuntimeError('Check Nginx reload. Router retained until rollback completes.')
+    if UNIT.exists():
+        run('systemctl', 'daemon-reload')
+        run('systemctl', 'disable', '--now', SERVICE)
+    for path in CREATED:
+        if path.exists():
+            path.unlink()
+    run('systemctl', 'daemon-reload')
     STATE.unlink()
-    print('Restored previous configuration. Backup kept:', directory)
-
+    print('Restored original Nginx. Stunnel configuration unchanged. Backup:', directory)
 
 def listener(port):
     return run('ss', '-Hlnpt', 'sport', '=', ':' + str(port), capture=True).strip()
 
 
-def check_names(ssh_name):
+def check_names():
     for p in (MAIN, SITE, ST, DOMAIN):
         require(p.is_file() and not p.is_symlink(), f'Missing original NETWORKFREE file {p}.')
     web_name = host(DOMAIN.read_text().strip())
-    require(ssh_name != web_name, 'SSH needs a different DNS name from ' + web_name)
-    require(not any(p.exists() for p in (STREAM, ROUTES, HOOK)), 'Existing NF443 files found. Inspect before changing.')
-    for port in (WEB, BRIDGE, SSH_TLS):
+    require(not any(p.exists() or p.is_symlink() for p in CREATED), 'Existing NF443 files found. Inspect before changing.')
+    for port in (WEB, BRIDGE, PREVIEW):
         require(not listener(port), f'Internal port {port} is already in use.')
     for port, process in ((22, 'sshd'), (80, 'nginx'), (443, 'nginx'), (222, 'stunnel')):
         lines = listener(port).splitlines()
@@ -235,148 +264,29 @@ def check_names(ssh_name):
                 f'Expected {process} on TCP {port}. Review ss -lntp.')
     site_config(SITE.read_text())
     nginx_main(MAIN.read_text())
-    stunnel(ST.read_text(), 'certificate', 'private-key')
+    require(re.search(r'(?im)^\s*accept\s*=\s*222\s+connect\s*=\s*127\.0\.0\.1:22\s*$', ST.read_text()), 'Expected Stunnel TCP 222 -> 22.')
+    require(Path('/usr/sbin/haproxy').is_file(), 'Install haproxy first.')
+    require(SERVICE not in run('systemctl', 'list-unit-files', '--no-legend', capture=True), 'Existing router unit.')
+    require(not Path('/run/networkfree443').exists(), 'Runtime directory already exists.')
     config = run('nginx', '-T', capture=True)
     total = len(re.findall(r'(?m)^\s*listen\s+(?:[^\s;]*:)?443\b', config))
     expected = len(re.findall(r'(?m)^\s*listen\s+(?:[^\s;]*:)?443\b', SITE.read_text()))
     require(total == expected, 'Additional Nginx listeners on 443 need manual review.')
     stream_precheck()
-    print(f'Plan: {ssh_name}:443 -> Stunnel -> OpenSSH:22 | {web_name}:443 -> Nginx WS/gRPC', flush=True)
+    print('Plan: shared TCP 443 -> existing Stunnel:222 or Nginx HTTPS. No new hostname.')
     return web_name
 
 
-def cert_paths(ssh_name):
-    base = Path('/etc/letsencrypt/live') / ssh_name
-    return base / 'fullchain.pem', base / 'privkey.pem'
-
-
-def cert_ready(ssh_name):
-    cert, key = cert_paths(ssh_name)
-    if not cert.exists() and not key.exists():
-        return False
-    require(cert.is_file() and key.is_file(), 'Incomplete certificate pair for SSH.')
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(str(cert), str(key))
-    run('openssl', 'verify', '-verify_hostname', ssh_name, '-untrusted', cert, cert)
-    return True
-
-
-def check_webroot(ssh_name):
-    directory = ROOT / '.well-known' / 'acme-challenge'
-    directory.mkdir(parents=True, exist_ok=True)
-    marker = os.urandom(16).hex()
-    path = directory / ('nf443-' + marker)
-    write(path, marker)
-    try:
-        response = run('curl', '-qfsS', '--max-time', '5', '--noproxy', '*',
-                       '--resolve', ssh_name + ':80:127.0.0.1',
-                       'http://' + ssh_name + '/.well-known/acme-challenge/' + path.name, capture=True)
-        require(response == marker, 'Local HTTP certificate validation path is not working.')
-    finally:
-        path.unlink()
-
-
-def certificate(ssh_name, issue, original_site):
-    if not cert_ready(ssh_name):
-        require(issue, 'No SSH certificate. Point its DNS-only A record to this server, then use --issue.')
-        require(shutil.which('certbot'), 'Install certbot first.')
-        ROOT.mkdir(parents=True, exist_ok=True, mode=0o755)
-        if '/.well-known/acme-challenge' not in original_site:
-            require('server {' in original_site, 'Cannot add the HTTP challenge handler.')
-            write(SITE, acme_location(original_site))
-            reload_nginx()
-            time.sleep(1)
-        # Reuse the permanent V1 HTTP-01 handler with or without a trailing slash.
-        check_webroot(ssh_name)
-        # Interactive: Certbot asks the operator for email / terms where necessary.
-        run('certbot', 'certonly', '--webroot', '-w', ROOT, '--cert-name', ssh_name,
-            '-d', ssh_name, '--keep-until-expiring', limit=600)
-        require(cert_ready(ssh_name), 'Failed to obtain the SSH certificate.')
-    return cert_paths(ssh_name)
-
-
-def probe(ssh_name, web_name, reference=None):
-    # First check a real verified SSH-over-TLS greeting on the public entry point.
-    with socket.create_connection(('127.0.0.1', 443), 3) as raw:
-        with ssl.create_default_context().wrap_socket(raw, server_hostname=ssh_name) as client:
-            greeting = client.makefile('rb').readline(256)
-            require(greeting.startswith(b'SSH-'), 'Missing SSH greeting through Stunnel.')
-    # Pin the pre-migration certificate for the original virtual host. No client data is sent.
-    current = web_fingerprint(web_name)
-    if reference:
-        require(current == reference, 'Original web TLS certificate changed unexpectedly.')
-    require(not listener(222), 'The old 222 listener remains open.')
-    for port in (WEB, BRIDGE, SSH_TLS):
-        rows = listener(port).splitlines()
-        require(rows and all('127.0.0.1:' + str(port) in s for s in rows), f'Unexpected listener on {port}.')
-    print('PASS: TCP 443 SSH over verified TLS, original HTTPS certificate and HTTP/2 ALPN.')
-    print('PASS: TCP 222 closed. All three internal listeners are loopback-only.')
-
-
-def web_fingerprint(web_name):
+def web_fingerprint(web_name, port=443):
     # This only compares local endpoints before/after migration, including a Cloudflare Origin CA.
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     context.set_alpn_protocols(['h2'])
-    with socket.create_connection(('127.0.0.1', 443), 4) as raw:
+    with socket.create_connection(('127.0.0.1', port), 4) as raw:
         with context.wrap_socket(raw, server_hostname=web_name) as tls:
             require(tls.selected_alpn_protocol() == 'h2', 'Existing HTTPS listener lacks HTTP/2 for gRPC.')
             return hashlib.sha256(tls.getpeercert(True)).hexdigest()
-
-
-def verify_again(ssh_name, web_name, before):
-    for attempt in range(12):
-        try:
-            probe(ssh_name, web_name, before)
-            return
-        except (OSError, RuntimeError):
-            if attempt == 11:
-                raise
-            time.sleep(0.5)
-
-
-def apply(ssh_name, web_name, issue):
-    original = SITE.read_text()
-    before = web_fingerprint(web_name)
-    if not cert_ready(ssh_name):
-        require(issue, 'Missing SSH certificate. Use --issue only after configuring DNS.')
-    # Verify the existing routes before switching the front end.
-    route_tests(web_name, before)
-    state = backup(ssh_name, web_name)
-    try:
-        cert, key = certificate(ssh_name, issue, original)
-        site, locations = site_config(original)
-        # Keep the challenge path for automatic webroot renewal.
-        if '/.well-known/acme-challenge' not in original:
-            ROOT.mkdir(parents=True, exist_ok=True, mode=0o755)
-            site = acme_location(site)
-        ipv6 = bool(re.search(r'listen\s+\[::\]:443\b', original))
-        write(ROUTES, locations)
-        write(STREAM, stream_config(ssh_name, ipv6))
-        write(SITE, site)
-        write(MAIN, nginx_main(MAIN.read_text()))
-        write(ST, stunnel(ST.read_text(), cert, key))
-        write(HOOK, '#!/bin/sh\nset -eu\n[ "$RENEWED_LINEAGE" = "' + str(cert.parent) +
-              '" ] || exit 0\nif [ -x /etc/init.d/stunnel4 ]; then\n    /etc/init.d/stunnel4 restart\n' +
-              'else\n    systemctl restart stunnel4.service\nfi\n', 0o755)
-        run('nginx', '-t')
-        restart_stunnel()
-        reload_nginx()
-        verify_again(ssh_name, web_name, before)
-        route_tests(web_name, before)
-        if LOG.exists():
-            output = re.sub(r'(?mi)^(.*?\bStunnel4\s*:\s*)222(?=\s*,\s*777)', r'\g<1>443', LOG.read_text())
-            if 'SSH TLS SNI' not in output:
-                output += '\n   - SSH TLS SNI              : ' + ssh_name + '\n'
-            write(LOG, output)
-        state.update(phase='active', fingerprint=before, hashes={str(p): digest(p) for p in FILES})
-        write(STATE, json.dumps(state, indent=2), 0o600)
-        print('Active. TLS client host and SNI:', ssh_name, 'port 443. Original domain:', web_name)
-    except BaseException:
-        print('Setup incomplete. Restoring previous files.', file=sys.stderr)
-        restore(state, automatic=True)
-        raise
 
 
 def stream_precheck():
@@ -384,18 +294,18 @@ def stream_precheck():
     header = nginx_main(MAIN.read_text()).split('events', 1)[0]
     modules = re.findall(r'(?m)^\s*(?:load_module\s+[^;]+|include\s+/etc/nginx/modules-enabled/\*\.conf);', header)
     with tempfile.NamedTemporaryFile(mode='w') as tmp:
-        tmp.write('\n'.join(modules) + '\nevents {}\n' + stream_config('check.invalid', False))
+        tmp.write('\n'.join(modules) + '\nevents {}\n' + stream_config(False))
         tmp.flush()
         try:
             run('nginx', '-t', '-q', '-c', tmp.name)
         except subprocess.CalledProcessError:
-            raise RuntimeError('Nginx stream/ssl_preread test failed. Check libnginx-mod-stream and module loading.') from None
+            raise RuntimeError('Nginx stream test failed. Check libnginx-mod-stream and module loading.') from None
 
 
 def ws_test(name, port, path, fingerprint):
     import base64
     key = base64.b64encode(os.urandom(16)).decode()
-    raw = socket.create_connection(('127.0.0.1', port), 5)
+    raw = socket.create_connection(('127.0.0.1', TLS_PORT if port == 443 else port), 5)
     if port == 443:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.check_hostname = False
@@ -428,7 +338,7 @@ def ws_test(name, port, path, fingerprint):
 
 def grpc_test(name, service):
     headers = run('curl', '-q', '-sS', '--max-time', '6', '--http2', '--noproxy', '*',
-                  '--resolve', name + ':443:127.0.0.1', '--cacert', '/etc/xray/xray.crt',
+                  '--connect-to', name + ':443:127.0.0.1:' + str(TLS_PORT), '--cacert', '/etc/xray/xray.crt',
                   '-H', 'Content-Type: application/grpc', '-H', 'TE: trailers', '--data-binary', '',
                   '-o', '/dev/null', '-D', '-', 'https://' + name + '/' + service + '/Tun', capture=True)
     require(headers.startswith('HTTP/2 200') and 'content-type: application/grpc' in headers.lower()
@@ -450,45 +360,104 @@ def route_tests(name, pin):
             test(str(port) + ' ' + label, ws_test, name, port, path, pin)
     for service in ['vless-grpc', 'vmess-grpc', 'trojan-grpc', 'ss-grpc']:
         test('443 gRPC ' + service, grpc_test, name, service)
-    require(not failures, 'Some upstream checks failed. Review individual services, no changes made.')
+    require(not failures, 'Some upstream checks failed. Review individual services.')
     print('Local route probes passed. Check user authentication and public access separately.')
+
+
+
+
+TLS_PORT = 443
+
+
+def pin():
+    text = Path('/etc/xray/xray.crt').read_text().split('-----END CERTIFICATE-----')[0]
+    return hashlib.sha256(ssl.PEM_cert_to_DER_cert(text + '-----END CERTIFICATE-----')).hexdigest()
+
+
+def check_ssh(name, port, expected, send_first):
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    # Still require a trusted chain, the expected hostname and the exact leaf without sending SNI.
+    with socket.create_connection(('127.0.0.1', port), 8) as raw:
+        with ctx.wrap_socket(raw, server_hostname=None) as tls:
+            ssl.match_hostname(tls.getpeercert(), name)
+            require(hashlib.sha256(tls.getpeercert(True)).hexdigest() == expected, 'SSH certificate mismatch')
+            if send_first:
+                tls.sendall(b'SSH-2.0-NetworkFreeProbe\r\n')
+            require(tls.makefile('rb').readline(256).startswith(b'SSH-'), 'SSH banner missing.')
+    print('PASS: SSH without SNI on', port, 'client first' if send_first else 'server first')
+
+
+def probes(name, port, expected, ssh=True):
+    global TLS_PORT
+    TLS_PORT = port
+    require(web_fingerprint(name, port) == expected, 'Web certificate mismatch.')
+    route_tests(name, expected)
+    if ssh:
+        for key in (WEB, BRIDGE):
+            rows = listener(key).splitlines()
+            require(rows and all('127.0.0.1:' + str(key) in row for row in rows), 'Check local socket ' + str(key))
+        require('stunnel' in listener(222), 'Original Stunnel 222 is missing.')
+        check_ssh(name, port, expected, True)
+        check_ssh(name, port, expected, False)
+
+
+def apply(name, expected):
+    original = SITE.read_text()
+    final_site, locations, internal = site_config(original)
+    ipv6 = bool(re.search(r'listen\s+\[::\]:443\b', original))
+    config = nginx_main(MAIN.read_text())
+    state = backup(name)
+    try:
+        install_router(name)
+        write(ROUTES, locations)
+        write(STREAM, stream_config(ipv6, preview=True))
+        write(SITE, original.rstrip() + '\n\n' + internal)
+        write(MAIN, config)
+        reload_nginx()
+        time.sleep(1)
+        print('Local preview. Public 443 still uses the previous site.', flush=True)
+        probes(name, PREVIEW, expected)
+        run('systemctl', 'enable', SERVICE)
+        write(STREAM, stream_config(ipv6))
+        write(SITE, final_site)
+        reload_nginx()
+        time.sleep(1)
+        require(not listener(PREVIEW), 'Nginx still serves the preview socket.')
+        probes(name, 443, expected)
+        state.update(phase='active', hashes={str(p): digest(p) for p in FILES})
+        write(STATE, json.dumps(state, indent=2), 0o600)
+        print('Shared TCP 443 is active. Stunnel 222 remains available.')
+    except BaseException:
+        print('Activation incomplete. Restoring previous configuration.', file=sys.stderr)
+        restore(state, automatic=True)
+        raise
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=['check', 'apply', 'test', 'rollback'])
-    parser.add_argument('name', nargs='?', help='New SSH SNI name')
-    parser.add_argument('--issue', action='store_true', help='Use Certbot webroot for the SSH certificate')
     args = parser.parse_args()
-    require(os.geteuid() == 0, 'Run as root on the NETWORKFREE host.')
-    require(not args.issue or args.command == 'apply', '--issue only works with apply.')
-    if args.command != 'check':
-        lock = open('/run/networkfree443.lock', 'a')
+    require(os.geteuid() == 0, 'Run as root.')
+    with open('/run/networkfree443.lock', 'a') as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    if args.command in ('rollback', 'test'):
-        require(STATE.is_file(), 'There is no recorded migration here.')
-        state = json.loads(STATE.read_text())
-        if args.command == 'rollback':
-            restore(state)
+        if args.command in ('rollback', 'test'):
+            require(STATE.is_file(), 'No existing migration.')
+            state = json.loads(STATE.read_text())
+            if args.command == 'rollback':
+                restore(state)
+            else:
+                require(state.get('mode') == 'shared-v2' and state['phase'] == 'active', 'Not active.')
+                probes(state['web'], 443, pin())
+            return
+        require(not STATE.exists(), 'Existing migration found. Use its original tool.')
+        name = check_names()
+        expected = pin()
+        probes(name, 443, expected, ssh=False)
+        if args.command == 'apply':
+            apply(name, expected)
         else:
-            require(state.get('phase') == 'active', 'Migration incomplete. Use rollback.')
-            # The web certificate may have renewed since installation.
-            anchor = Path('/etc/xray/xray.crt').read_text().split('-----END CERTIFICATE-----')[0]
-            pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(anchor + '-----END CERTIFICATE-----')).hexdigest()
-            probe(state['ssh'], state['web'], pin)
-            route_tests(state['web'], pin)
-        return
-    require(not STATE.exists(), 'A migration is recorded. Run test or rollback. No changes.')
-    require(args.name, 'Supply an SSH hostname.')
-    ssh_name = host(args.name)
-    web_name = check_names(ssh_name)
-    if args.command == 'check':
-        web_fingerprint(web_name)
-        print('SSH certificate:', 'ready' if cert_ready(ssh_name) else 'not yet issued')
-        print('Stream module:', MOD if MOD.exists() else 'check nginx -V or install libnginx-mod-stream')
-        print('Read-only check complete. Check the external DNS and firewall separately.')
-        return
-    apply(ssh_name, web_name, args.issue)
+            print('Baseline passed. No service configuration changed.')
 
 
 if __name__ == '__main__':
