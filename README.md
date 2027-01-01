@@ -1,16 +1,30 @@
+# NETWORKFREE v1.0.0 · Ubuntu 20.04 x86_64
 
-# Required VPS is still fresh (MUST) / have never installed anything
-<br>
-- If you install the Script twice, you need to rebuild the VPS to factory settings, in the VPS provider panel<br>
-- DOMAIN (MUST) / Random<br>
-- DEBIAN 9/10<br>
-- Ubuntu 18/20 LTS<br>
-- CPU MIN 1 CORE<br>
-- RAM 1GB<br>
-- (Recommendation) Ubuntu 18 / 20 LTS (STABLE to use)
-<br>
+Fresh installation only. The maintainer reported a successful manual installation on Ubuntu 20.04.6 using [this source snapshot](https://github.com/buttacuore2/NETWORKFREE/tree/6f74f6f1163695c76285ab5b7f44015211a6c289). The launcher below automates that procedure. External packages and third-party downloads remain subject to change.
 
-# Cloudflare settings for those who have their own Domain, you can check at folder to display other settings
+## Install
+
+Use an interactive root shell over IPv4 on a clean VPS. Keep provider console access and take a snapshot first. The legacy installer changes SSH, PAM, DNS and swap settings, removes UFW/firewalld and disables IPv6. It uses Python 2.7 and Xray 1.6.1. Ubuntu 20.04 is past standard support. Review the scripts before deployment.
+
+Point the hostname's A record to this server. Use DNS only for issuance, remove stale AAAA records and allow inbound TCP 80 and 443.
+
+```bash
+cd /root && wget -O install-focal.sh https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/c16c30f9e42af7a4dd3d7ff2bc69641c6ca71a52/install-focal.sh && bash install-focal.sh
+```
+
+1. Type `INSTALL` to confirm. Keep the terminal connected.
+2. Choose option `2` for your own domain. Enter a hostname without a scheme or port and follow Certbot's prompts.
+3. Check the exit code and service status before manually rebooting. Automatic reboot is disabled in this launcher.
+
+```bash
+nginx -t
+systemctl is-active ssh nginx xray stunnel4 dropbear ws-stunnel ws-dropbear certbot.timer
+systemctl --failed --no-pager
+```
+
+If setup stops, inspect the private log path printed on screen with `tail -80 /root/networkfree-install.XXXXXXXX.log` using the actual filename. Redact secrets before sharing. Do not rerun a fresh install on a partially configured server.
+
+## Cloudflare settings
 <br>
 - SSL/TLS : FULL<br>
 - SSL/TLS Recommender : OFF<br>
@@ -43,14 +57,3 @@
 - Trojan gRPC              : 443<br>
 - Shadowsocks gRPC         : 443<br>
 <br>
-
-# [Step Install]
-- Step 1 for (debian) please update first
-```
-apt update && apt upgrade -y && reboot
-```
-- Step 2 for (ubuntu) directly install
-```
-sysctl -w net.ipv6.conf.all.disable_ipv6=1 && sysctl -w net.ipv6.conf.default.disable_ipv6=1 && apt update && apt install -y bzip2 gzip coreutils screen curl unzip && wget https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/refs/heads/main/setup1.sh && chmod +x setup1.sh && sed -i -e 's/\r$//' setup1.sh && screen -S setup ./setup1.sh
-```
-
