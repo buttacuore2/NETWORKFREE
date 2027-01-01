@@ -386,8 +386,10 @@ def check_ssh(name, port, expected, send_first):
             require(hashlib.sha256(tls.getpeercert(True)).hexdigest() == expected, 'SSH certificate mismatch')
             if send_first:
                 tls.sendall(b'SSH-2.0-NetworkFreeProbe\r\n')
-            require(tls.makefile('rb').readline(256).startswith(b'SSH-'), 'SSH banner missing.')
+            banner = tls.makefile('rb').readline(256)
+            require(banner.startswith(b'SSH-'), 'SSH banner missing.')
     print('PASS: SSH without SNI on', port, 'client first' if send_first else 'server first')
+    return banner
 
 
 def probes(name, port, expected, ssh=True):
@@ -471,21 +473,89 @@ def sync_display(state, active):
         print('Account display unchanged:', exc, file=sys.stderr)
 
 
+def route(state, target):
+    labels = {'222': 'OpenSSH (22)', '777': 'Dropbear (109)'}
+    require(not CFG.is_symlink() and digest(CFG) == state['hashes'][str(CFG)],
+            'Router configuration changed outside this tool. Review before switching.')
+    original = CFG.read_text()
+    pattern = r'(?m)^    server stunnel 127\.0\.0\.1:(222|777) ssl '
+    found = list(re.finditer(pattern, original))
+    require(len(found) == 1, 'Expected one managed Stunnel destination.')
+    match = found[0]
+    old = match[1]
+    print('SSH TLS 443 ->', old, '->', labels[old])
+    if target == 'status':
+        return
+    if target == 'menu':
+        print('Applies to all new SSH/TLS connections on 443.')
+        print('1) 222 -> OpenSSH (default)\n2) 777 -> Dropbear\n0) Back')
+        choice = input('Select [0-2]: ').strip()
+        if choice == '0':
+            return
+        require(choice in ('1', '2'), 'Invalid selection.')
+        target = {'1': '222', '2': '777'}[choice]
+    if target == old:
+        print('Already selected.')
+        return
+    run('systemctl', 'is-active', '--quiet', SERVICE)
+    require('stunnel' in listener(int(target)), 'Target Stunnel listener is unavailable.')
+    expected = b'OpenSSH' if target == '222' else b'dropbear'
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.load_verify_locations(cafile=str(CA))
+    with socket.create_connection(('127.0.0.1', int(target)), 6) as raw:
+        with ctx.wrap_socket(raw, server_hostname=None) as client:
+            banner = client.makefile('rb').readline(256)
+            require(expected.lower() in banner.lower(), 'Unexpected SSH server on target port.')
+    candidate = original[:match.start(1)] + target + original[match.end(1):]
+    with tempfile.NamedTemporaryFile(mode='w', dir=CFG.parent) as tmp:
+        tmp.write(candidate)
+        tmp.flush()
+        run('/usr/sbin/haproxy', '-c', '-f', tmp.name)
+    previous = STATE.read_bytes()
+    try:
+        write(CFG, candidate)
+        run('systemctl', 'reload', SERVICE)
+        for attempt in range(5):
+            time.sleep(.6)
+            try:
+                reached = check_ssh(state['web'], 443, pin(), True)
+                if expected.lower() in reached.lower():
+                    break
+            except (OSError, RuntimeError):
+                pass
+        else:
+            raise RuntimeError('Port 443 did not reach the selected SSH server.')
+        probes(state['web'], 443, pin())
+        state['hashes'][str(CFG)] = digest(CFG)
+        write(STATE, json.dumps(state, indent=2), 0o600)
+    except BaseException:
+        print('Switch failed. Restoring previous route.', file=sys.stderr)
+        write(CFG, original)
+        write(STATE, previous, 0o600)
+        run('systemctl', 'reload', SERVICE)
+        raise
+    print('Saved SSH TLS 443 ->', target, '->', labels[target])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['check', 'apply', 'test', 'ports', 'rollback'])
+    parser.add_argument('command', choices=['check', 'apply', 'test', 'ports', 'route', 'rollback'])
+    parser.add_argument('target', nargs='?', default='menu', choices=['menu', 'status', '222', '777'])
     args = parser.parse_args()
     require(os.geteuid() == 0, 'Run as root.')
     with open('/run/networkfree443.lock', 'a') as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if args.command in ('rollback', 'test', 'ports'):
+        if args.command in ('rollback', 'test', 'ports', 'route'):
             require(STATE.is_file(), 'No existing migration.')
             state = json.loads(STATE.read_text())
             if args.command == 'rollback':
                 restore(state)
             else:
                 require(state.get('mode') == 'shared-v2' and state['phase'] == 'active', 'Not active.')
-                if args.command == 'ports':
+                if args.command == 'route':
+                    route(state, args.target)
+                elif args.command == 'ports':
                     run('systemctl', 'is-active', '--quiet', SERVICE)
                     require('nginx' in listener(443) and 'stunnel' in listener(222), 'Check 443 and 222 first.')
                     display_ports(state, True)
