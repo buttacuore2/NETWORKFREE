@@ -12,11 +12,33 @@ Use SSH over TLS, port 443, no WebSocket or HTTP payload. Use the existing web D
 
 Download the current helper below and run `python3 -I /root/nf443-shared.py ports` instead of applying again. This updates only the SSH and trial account port display and stores rollback metadata. Use the updated helper for rollback. New migrations add 443 automatically. Direct Stunnel ports 222 and 777 remain enabled, subject to firewall and NAT policy.
 
+## SSH TLS destination on an active v2 server
+
+The administrator can select the destination of all new SSH/TLS sessions on 443. The SSH username is unavailable when this routing decision is made. Direct ports, HTTP, WebSocket and gRPC routing are unchanged. Changing SSH servers can change the SSH host key. Verify the new fingerprint through a trusted channel.
+
+Install the management files once as root on a standard installation:
+
+```bash
+(
+set -e
+d=$(mktemp -d /root/nf-route.XXXXXXXX)
+base=https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/9cd6945efa49a4bfd96f6757d7097eed59da944b
+curl -fsSL "$base/nf443.py" -o "$d/tool"
+curl -fsSL "$base/menu/m-sshovpn.sh" -o "$d/menu"
+cp -a /root/nf443-shared.py /usr/bin/m-sshovpn "$d/"
+install -m 0700 "$d/tool" /root/nf443-shared.py
+install -m 0755 "$d/menu" /usr/bin/m-sshovpn
+echo "Backup: $d"
+)
+```
+
+Use option 14 in the SSH menu or run `python3 -I /root/nf443-shared.py route`. Choose 1 for Stunnel 222 to OpenSSH or 2 for Stunnel 777 to Dropbear. The command accepts an explicit destination or status after route. It validates the new backend and attempts to revert if probes fail.
+
 ## Operator steps on Ubuntu 20.04
 
 ```bash
 cd /root
-curl -fsSLo nf443-shared.py https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/db5c6c4e7c64ddeabe523d105b18bb019d914774/nf443.py
+curl -fsSLo nf443-shared.py https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/9cd6945efa49a4bfd96f6757d7097eed59da944b/nf443.py
 apt-get update && apt-get install --no-remove haproxy libnginx-mod-stream
 python3 -I nf443-shared.py check
 ```
