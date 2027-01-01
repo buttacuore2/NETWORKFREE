@@ -18,20 +18,27 @@ if info['phase'] != 'active':
 for p in (cfg, routes):
     if hashlib.sha256(p.read_bytes()).hexdigest() != info['hashes'][str(p)]:
         raise SystemExit('Unexpected local edits: ' + str(p))
-if 'backend nf_ovpn' in cfg.read_text() and 'location = /ovpn ' in routes.read_text():
-    raise SystemExit(0)
 orig = cfg.read_text()
+old = routes.read_text()
 marker = '    use_backend web_http if'
-if orig.count(marker) != 1 or '/ovpn' in routes.read_text():
-    raise SystemExit('Review existing routing rules')
-updated = orig.replace(marker, '''    # TCP length prefix followed by client hard reset V2 or V3, key id zero.
-    acl ovpn_reset req.payload(2,1) -m bin 38 50
+if 'backend nf_ovpn' not in orig:
+    if orig.count(marker) != 1 or '/ovpn' in old:
+        raise SystemExit('Review existing routing rules')
+    updated = orig.replace(marker, '''    acl ovpn_reset req.payload(2,1) -m bin 38 50
     acl ovpn_size req.payload(0,2),hex -m reg ^0[0-9A-Fa-f]
     use_backend nf_ovpn if ovpn_reset ovpn_size
 ''' + marker) + '''
 backend nf_ovpn
     server vpn 127.0.0.1:1194
 '''
+else:
+    updated = orig
+    if 'location = /ovpn ' not in old or 'use_backend nf_ovpn' not in orig:
+        raise SystemExit('Incomplete V3 configuration')
+if 'tune.ssl.default-dh-param' not in updated:
+    if updated.count('global\n') != 1:
+        raise SystemExit('Unexpected HAProxy global section')
+    updated = updated.replace('global\n', 'global\n    tune.ssl.default-dh-param 2048\n', 1)
 location = """
 location = /ovpn {
     if ($http_upgrade !~* "^websocket$") { return 426; }
@@ -45,6 +52,45 @@ location = /ovpn {
     proxy_read_timeout 1h;
 }
 """
+
+candidate = old
+if 'location = /ovpn ' not in old:
+    candidate += location
+if '# NF31 BEGIN' not in old:
+    import re
+    if re.search(r'(?m)^\s*location\s+=\s+/(?:ssh|\w+\.ovpn)?\s*\{', old):
+        raise SystemExit('Conflicting exact locations')
+    candidate += '\n# NF31 BEGIN\n'
+    candidate += location.replace('/ovpn ', '/ssh ')
+    candidate += """
+location = / {
+    set $root_port 700;
+    if ($http_upgrade ~* "^websocket$") { set $root_port 701; }
+    proxy_pass http://127.0.0.1:$root_port;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 1h;
+    proxy_buffering off;
+}
+"""
+    for mode in ('tcp','udp','tls','ws','wss'):
+        candidate += """
+location = /%s.ovpn {
+    if ($scheme != https) { return 404; }
+    alias /var/lib/nf31-public/%s.ovpn;
+    default_type application/x-openvpn-profile;
+    add_header Content-Disposition 'attachment; filename="%s.ovpn"';
+    add_header Cache-Control "no-store";
+    add_header X-Content-Type-Options nosniff;
+}
+""" % (mode, mode, mode)
+    candidate += '# NF31 END\n'
+if candidate == old and updated == orig:
+    raise SystemExit(0)
 backup = Path(tempfile.mkdtemp(dir=state.parent, prefix='before-ovpn-'))
 print('Routing backup:', backup)
 for p in (cfg, routes, state):
@@ -52,7 +98,7 @@ for p in (cfg, routes, state):
 reloads = [['systemctl','reload','networkfree443'], ['systemctl','reload','nginx']]
 try:
     cfg.write_text(updated)
-    routes.write_text(routes.read_text() + location)
+    routes.write_text(candidate)
     for cmd in [['haproxy','-c','-f',str(cfg)], ['nginx','-t']] + reloads:
         subprocess.run(cmd, check=True)
     for p in (cfg, routes):
