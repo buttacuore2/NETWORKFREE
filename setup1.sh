@@ -96,6 +96,9 @@ fi
 run_stage() (
     set -eo pipefail
     ref=refs/heads/main
+    if [[ "$1" == dropbear.sh ]]; then
+        ref=4b3450368270c9599181e07cc3e22cc05669a8af
+    fi
     if (( resume )) && [[ "$1" == xray/ins-xray.sh ]]; then
         ref=9296413ac1a9efaefd29d29a2132ebdb2263b5da
     fi
@@ -130,10 +133,19 @@ sysctl -w net.ipv6.conf.default.disable_ipv6=1
 # Log setup
 mkdir -p /var/lib/
 
+run_stage dropbear.sh
+if (( $? != 0 )); then
+    echo "Dropbear setup failed. Reboot cancelled."
+    exit 1
+fi
+
 verify_install() {
     local service port
-    for service in nginx xray stunnel4 ws-stunnel; do
+    for service in nginx xray stunnel4 ws-stunnel dropbear; do
         systemctl is-active --quiet "$service" || { echo "$service is not active"; return 1; }
+    done
+    for port in 69 109 143; do
+        ss -Hlnpt "sport = :$port" | grep -F '"dropbear"' >/dev/null || { echo "Dropbear missing on $port"; return 1; }
     done
     for port in 80 443 222 777 700; do
         [[ -n $(ss -Hlnpt "sport = :$port") ]] || { echo "Missing TCP listener $port"; return 1; }
@@ -176,11 +188,7 @@ echo "=================================================================="
 # Additional commands
 bash <(curl -Ls https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/refs/heads/main/dnsdisable.sh)
 wget -O /root/log-install.txt https://github.com/buttacuore2/NETWORKFREE/raw/refs/heads/main/log-install.txt
-bash <(curl -Ls https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/refs/heads/main/dropbearconfig.sh)
-bash <(curl -Ls https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/refs/heads/main/dropbear.sh)
 bash <(curl -Ls https://github.com/buttacuore2/NETWORKFREE/raw/refs/heads/main/swap.sh)
-sudo systemctl start dropbear
-sudo systemctl enable dropbear
 verify_install || exit 1
 if (( resume )); then
     echo "Resume finished. Check services before rebooting manually."
