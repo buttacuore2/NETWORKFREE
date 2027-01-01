@@ -189,7 +189,9 @@ Requires=nf-ovpn-net.service
 After=nf-ovpn-net.service network-online.target openvpn-server@nf-tcp.service openvpn-server@nf-udp.service
 Wants=network-online.target openvpn-server@nf-tcp.service openvpn-server@nf-udp.service
 [Service]
+# Keep the bridge identity separate from the permanent nf-ovpn PAM group.
 DynamicUser=yes
+User=nf-ovpn-ws
 ExecStart=/usr/bin/python3 -I /usr/local/bin/nf-vpn-bridge.py
 Restart=on-failure
 RestartSec=5
