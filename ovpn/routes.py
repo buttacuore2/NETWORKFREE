@@ -121,7 +121,7 @@ if '# NF31 flexible GET' not in candidate:
         if '$root_port' in previous:
             block = block[block.index(previous):]
         block = block.replace(previous, """
-    set $nf_target "700$request_uri";
+    set $nf_target "700";
     set $nf_upgrade "$request_method:$http_upgrade";
     if ($nf_upgrade ~ "^GET:.+") { set $nf_target "701/"; }
     proxy_pass http://127.0.0.1:$nf_target;""")
