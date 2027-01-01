@@ -192,6 +192,10 @@ Wants=network-online.target openvpn-server@nf-tcp.service openvpn-server@nf-udp.
 # Keep the bridge identity separate from the permanent nf-ovpn PAM group.
 DynamicUser=yes
 User=nf-ovpn-ws
+# Loopback TCP 701 and 702 are privileged on Ubuntu Focal.
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
 ExecStart=/usr/bin/python3 -I /usr/local/bin/nf-vpn-bridge.py
 Restart=on-failure
 RestartSec=5
