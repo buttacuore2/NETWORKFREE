@@ -1,4 +1,11 @@
 #!/bin/bash
+for existing in /etc/xray/config.json /etc/xray/xray.crt /etc/xray/xray.key /etc/nginx/conf.d/xray.conf; do
+    if [[ -e $existing || -L $existing ]]; then
+        echo "Fresh installs only. Existing $existing detected, stopping to protect accounts and TLS." >&2
+        exit 1
+    fi
+done
+
 MYIP=$(wget -qO- ipv4.icanhazip.com);
 echo "Checking VPS"
 clear
@@ -55,28 +62,69 @@ touch /var/log/xray/access.log
 touch /var/log/xray/error.log
 touch /var/log/xray/access2.log
 touch /var/log/xray/error2.log
-# / / Ambil Xray Core Version Terbaru
-bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install -u www-data --version 1.6.1
+# Fresh installations only. Keep credentials and TLS material on existing hosts.
+set -eo pipefail
+trap 'echo "NETWORKFREE Xray/TLS failed at line $LINENO" >&2' ERR
+[[ $(uname -m) == x86_64 ]] || { echo "Expected x86_64"; exit 1; }
+[[ $domain =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$ ]] || {
+    echo "Expected a DNS hostname"; exit 1
+}
+apt-get install -y nginx certbot ca-certificates curl unzip openssl iproute2
+bin=/usr/local/bin/xray
+if [[ ! -e $bin && ! -L $bin ]]; then
+    (
+        work=$(mktemp -d)
+        trap 'rm -f "$work/core.zip" "$work/xray"; rmdir "$work"' EXIT
+        cd "$work"
+        curl -fLsS --retry 2 --max-time 180 -o core.zip https://github.com/XTLS/Xray-core/releases/download/v1.6.1/Xray-linux-64.zip
+        echo 'fa6517eea07f10f5f0a7e8768bb4b411266a217161b0a9d2794b48769f1ad541  core.zip' | sha256sum -c -
+        unzip -q core.zip xray
+        install -D -m 0755 xray "$bin"
+    )
+fi
+"$bin" version
+install -d -m 0750 -o www-data -g www-data /var/log/xray
+for log in /var/log/xray/{access,error}.log; do
+    [[ ! -L $log ]]
+    touch "$log"
+    chown www-data:www-data "$log"
+done
 
-## crt xray
-systemctl stop nginx
-mkdir /root/.acme.sh
-curl https://acme-install.netlify.app/acme.sh -o /root/.acme.sh/acme.sh
-chmod +x /root/.acme.sh/acme.sh
-/root/.acme.sh/acme.sh --upgrade --auto-upgrade
-/root/.acme.sh/acme.sh --set-default-ca --server letsencrypt
-/root/.acme.sh/acme.sh --issue -d $domain --standalone -k ec-256
-~/.acme.sh/acme.sh --installcert -d $domain --fullchainpath /etc/xray/xray.crt --keypath /etc/xray/xray.key --ecc
-
-# nginx renew ssl
-echo -n '#!/bin/bash
-/etc/init.d/nginx stop
-"/root/.acme.sh"/acme.sh --cron --home "/root/.acme.sh" &> /root/renew_ssl.log
-/etc/init.d/nginx start
-/etc/init.d/nginx status
-' > /usr/local/bin/ssl_renew.sh
-chmod +x /usr/local/bin/ssl_renew.sh
-if ! grep -q 'ssl_renew.sh' /var/spool/cron/crontabs/root;then (crontab -l;echo "15 03 */3 * * /usr/local/bin/ssl_renew.sh") | crontab;fi
+web=/var/lib/networkfree443/acme
+live=/etc/letsencrypt/live/$domain
+install -d -m 0755 "$web/.well-known/acme-challenge"
+if [[ ! -s "$live/fullchain.pem" ]]; then
+    # Serve HTTP-01 before enabling TLS. Keep the same webroot after issuance.
+    bootstrap=/etc/nginx/conf.d/networkfree-bootstrap.conf
+    [[ ! -e $bootstrap && ! -L $bootstrap ]]
+    trap 'rm -f "$bootstrap"' EXIT
+    cat > "$bootstrap" <<HTTP
+server {
+    listen 80;
+    server_name $domain;
+    location ^~ /.well-known/acme-challenge/ { root $web; }
+    location / { return 404; }
+}
+HTTP
+    nginx -t
+    systemctl reload-or-restart nginx
+    certbot certonly --webroot -w "$web" --cert-name "$domain" -d "$domain"
+    rm -f "$bootstrap"
+    trap - EXIT
+fi
+openssl verify -verify_hostname "$domain" -untrusted "$live/fullchain.pem" "$live/fullchain.pem"
+test -s "$live/privkey.pem"
+ln -s "$live/fullchain.pem" /etc/xray/xray.crt
+ln -s "$live/privkey.pem" /etc/xray/xray.key
+hook=/etc/letsencrypt/renewal-hooks/deploy/networkfree-vpn
+mkdir -p "$(dirname "$hook")"
+cat > "$hook" <<'DEPLOY'
+#!/bin/sh
+[ "$RENEWED_LINEAGE" = "/etc/letsencrypt/live/$(cat /etc/xray/domain)" ] || exit 0
+nginx -t && systemctl reload nginx
+DEPLOY
+chmod 0755 "$hook"
+systemctl enable --now certbot.timer
 
 mkdir -p /home/vps/public_html
 
@@ -336,8 +384,6 @@ cat > /etc/xray/config.json << END
   }
 }
 END
-rm -rf /etc/systemd/system/xray.service.d
-rm -rf /etc/systemd/system/xray@.service
 cat <<EOF> /etc/systemd/system/xray.service
 [Unit]
 Description=Xray Service
@@ -381,7 +427,8 @@ cat >/etc/nginx/conf.d/xray.conf <<EOF
              listen [::]:80;
              listen 443 ssl http2 reuseport;
              listen [::]:443 http2 reuseport;	
-             server_name *.$domain;
+             server_name $domain *.$domain;
+             location ^~ /.well-known/acme-challenge { root $web; }
              ssl_certificate /etc/xray/xray.crt;
              ssl_certificate_key /etc/xray/xray.key;
              ssl_ciphers EECDH+CHACHA20:EECDH+CHACHA20-draft:EECDH+ECDSA+AES128:EECDH+aRSA+AES128:RSA+AES128:EECDH+ECDSA+AES256:EECDH+aRSA+AES256:RSA+AES256:EECDH+ECDSA+3DES:EECDH+aRSA+3DES:RSA+3DES:!MD5;
@@ -487,12 +534,17 @@ sed -i '$ i}' /etc/nginx/conf.d/xray.conf
 
 echo -e "$yell[SERVICE]$NC Restart All service"
 systemctl daemon-reload
-sleep 0.5
-echo -e "[ ${green}ok${NC} ] Enable & restart xray "
-systemctl daemon-reload
-systemctl enable xray
+runuser -u www-data -- "$bin" run -test -config /etc/xray/config.json
+nginx -t
+systemctl enable xray nginx
 systemctl restart xray
 systemctl restart nginx
+sleep 2
+for service in nginx xray; do
+    systemctl is-active --quiet "$service" || { echo "$service failed"; exit 1; }
+done
+trap - ERR
+set +eo pipefail
 systemctl enable runn
 systemctl restart runn
 
