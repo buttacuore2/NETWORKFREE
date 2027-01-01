@@ -1,4 +1,9 @@
 #!/bin/bash
+# Use the registered webroot renewal on new installs. Keep legacy hosts compatible.
+current=$(cat /etc/xray/domain) || exit 1
+if [[ -f "/etc/letsencrypt/renewal/$current.conf" && -x /etc/letsencrypt/renewal-hooks/deploy/networkfree-vpn ]]; then
+    exec certbot renew --cert-name "$current"
+fi
 MYIP=$(wget -qO- ipv4.icanhazip.com);
 echo "Checking VPS"
 clear
