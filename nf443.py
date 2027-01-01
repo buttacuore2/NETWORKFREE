@@ -244,6 +244,8 @@ def restore(state, automatic=False):
         if path.exists():
             path.unlink()
     run('systemctl', 'daemon-reload')
+    if state.get('added_display_port'):
+        sync_display(state, False)
     STATE.unlink()
     print('Restored original Nginx. Stunnel configuration unchanged. Backup:', directory)
 
@@ -427,6 +429,7 @@ def apply(name, expected):
         probes(name, 443, expected)
         state.update(phase='active', hashes={str(p): digest(p) for p in FILES})
         write(STATE, json.dumps(state, indent=2), 0o600)
+        sync_display(state, True)
         print('Shared TCP 443 is active. Stunnel 222 remains available.')
     except BaseException:
         print('Activation incomplete. Restoring previous configuration.', file=sys.stderr)
@@ -434,21 +437,60 @@ def apply(name, expected):
         raise
 
 
+def display_ports(state, active):
+    # usernew and trial read the Stunnel4 field on each invocation.
+    require(LOG.is_file() and not LOG.is_symlink(), 'Missing or unsafe /root/log-install.txt')
+    raw = LOG.read_bytes()
+    matches = list(re.finditer(rb'(?m)^([ \t]*-[ \t]+Stunnel4[ \t]*:[ \t]*)([0-9, \t]+)(?=\r?$)', raw))
+    require(len(matches) == 1, 'Expected one Stunnel4 row in log-install.txt')
+    row = matches[0]
+    ports = [item.strip() for item in row[2].split(b',')]
+    if active:
+        if b'443' in ports:
+            print('SSL/TLS already includes 443.')
+            return
+        require(b'222' in ports, 'Missing Stunnel 222 in account port list.')
+        backup_file = BACKUPS / state['backup'] / 'log-install.before-443'
+        if not backup_file.exists():
+            write(backup_file, raw, 0o600)
+        state['added_display_port'] = True
+        write(STATE, json.dumps(state, indent=2), 0o600)
+        value = b'443, ' + row[2]
+    else:
+        if not row[2].startswith(b'443, '):
+            return
+        value = row[2][5:]
+    write(LOG, raw[:row.start(2)] + value + raw[row.end(2):])
+    print('SSL/TLS: ' + value.decode('ascii'))
+
+
+def sync_display(state, active):
+    try:
+        display_ports(state, active)
+    except (OSError, RuntimeError) as exc:
+        print('Account display unchanged:', exc, file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['check', 'apply', 'test', 'rollback'])
+    parser.add_argument('command', choices=['check', 'apply', 'test', 'ports', 'rollback'])
     args = parser.parse_args()
     require(os.geteuid() == 0, 'Run as root.')
     with open('/run/networkfree443.lock', 'a') as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if args.command in ('rollback', 'test'):
+        if args.command in ('rollback', 'test', 'ports'):
             require(STATE.is_file(), 'No existing migration.')
             state = json.loads(STATE.read_text())
             if args.command == 'rollback':
                 restore(state)
             else:
                 require(state.get('mode') == 'shared-v2' and state['phase'] == 'active', 'Not active.')
-                probes(state['web'], 443, pin())
+                if args.command == 'ports':
+                    run('systemctl', 'is-active', '--quiet', SERVICE)
+                    require('nginx' in listener(443) and 'stunnel' in listener(222), 'Check 443 and 222 first.')
+                    display_ports(state, True)
+                else:
+                    probes(state['web'], 443, pin())
             return
         require(not STATE.exists(), 'Existing migration found. Use its original tool.')
         name = check_names()
