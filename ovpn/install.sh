@@ -108,6 +108,9 @@ auth SHA256
 EOF
     cat ca.crt
     echo '</ca>'
+    if [[ $remote == "127.0.0.1 11194" ]]; then
+        echo "route $host 255.255.255.255 net_gateway"
+    fi
     } >"/root/nf-profiles/$mode.ovpn"
 done
 cat >/usr/local/sbin/nf-vpn-net <<'NET'
