@@ -14,7 +14,8 @@ echo -e " [\e[36m•4\e[0m] Delete SSH & WS Account        [\e[36m•11\e[0m] Ch
 echo -e " [\e[36m•5\e[0m] Check User Login SSH & WS      [\e[36m•12\e[0m] Set Lock User "
 echo -e " [\e[36m•6\e[0m] List Member SSH & WS           [\e[36m•13\e[0m] Set Unlock User "
 echo -e " [\e[36m•7\e[0m] Delete User Expired SSH & WS   [\e[36m•14\e[0m] SSH SSL/TLS 443 Routing"
-echo -e " [\e[31m•0\e[0m] ACK TO NT MENU                 [\e[36m•13\e[0m]Press x or [ Ctrl+C ] • To-Exit \033[0m "
+echo -e " [\e[36m•15\e[0m] OpenVPN Accounts & Profiles"
+echo -e " [\e[31m•0\e[0m] Back to NF Menu"
 echo ""
 echo -e "\e[33m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
 echo -e ""
@@ -38,6 +39,24 @@ case $opt in
     clear
     python3 -I /root/nf443-shared.py route
     read -rp "Press Enter to return " _
+    exec bash /usr/bin/m-sshovpn
+    ;;
+15)
+    echo "Profiles in /root/nf-profiles"
+    ls /root/nf-profiles
+    getent group nf-ovpn
+    read -rp "1) Allow existing SSH user  2) Revoke VPN at next login  Enter) Back " action
+    if [[ $action == 1 || $action == 2 ]]; then
+        read -rp "Username: " vpnuser
+        if [[ $vpnuser =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] && [[ $(id -u "$vpnuser") -ge 1000 ]]; then
+            if [[ $action == 1 ]]; then
+                usermod -aG nf-ovpn "$vpnuser"
+            else
+                gpasswd -d "$vpnuser" nf-ovpn
+            fi
+        fi
+        read -rp "Enter to return " _
+    fi
     exec bash /usr/bin/m-sshovpn
     ;;
 0) clear ; menu ; exit ;;
