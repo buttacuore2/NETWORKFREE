@@ -23,6 +23,14 @@ ossl=`cat /root/log-install.txt | grep -w "OpenVPN" | cut -f2 -d: | awk '{print 
 opensh=`cat /root/log-install.txt | grep -w "OpenSSH" | cut -f2 -d: | awk '{print $1}'`
 db=`cat /root/log-install.txt | grep -w "Dropbear" | cut -f2 -d: | awk '{print $1,$2}'`
 ssl="$(cat ~/log-install.txt | grep -w "Stunnel4" | cut -d: -f2)"
+nfurl=""
+if [[ -f /usr/local/sbin/nf-ports.py ]]; then
+    portsshws=$(python3 -I /usr/local/sbin/nf-ports.py ws) || exit 1
+    wsssl=$(python3 -I /usr/local/sbin/nf-ports.py tls) || exit 1
+    ssl=" $wsssl, 222, 777"
+    nfurl=":${wsssl%% *}"
+    if [[ $nfurl == :443 ]]; then nfurl=""; fi
+fi
 sqd="$(cat ~/log-install.txt | grep -w "Squid" | cut -d: -f2)"
 
 OhpSSH=`cat /root/log-install.txt | grep -w "OHP SSH" | cut -d: -f2 | awk '{print $1}'`
@@ -51,11 +59,11 @@ echo -e "SSH WS      : $portsshws" | tee -a /etc/log-create-ssh.log
 echo -e "SSH SSL WS  : $wsssl" | tee -a /etc/log-create-ssh.log
 echo -e "SSL/TLS     :$ssl" | tee -a /etc/log-create-ssh.log
 echo -e "UDPGW       : 7100-7900" | tee -a /etc/log-create-ssh.log
-echo "OVPN        : TCP 1194 | UDP 2200 | TLS 443"
+echo "OVPN        : TCP 1194 | UDP 2200 | TLS $wsssl"
 echo "WS paths    : / (legacy auto) | /ssh | /ovpn"
 echo "OpenVPN downloads (TLS/WS/WSS need app wrapping)"
 for nfmode in tcp udp tls ws wss; do
-    echo "https://$(cat /etc/xray/domain)/$nfmode.ovpn"
+    echo "https://$(cat /etc/xray/domain)$nfurl/$nfmode.ovpn"
 done
 echo -e "\033[0;34m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m" | tee -a /etc/log-create-ssh.log
 echo -e "Payload WSS" | tee -a /etc/log-create-ssh.log
@@ -84,11 +92,11 @@ echo -e "SSH WS      : $portsshws" | tee -a /etc/log-create-ssh.log
 echo -e "SSH SSL WS  : $wsssl" | tee -a /etc/log-create-ssh.log
 echo -e "SSL/TLS     :$ssl" | tee -a /etc/log-create-ssh.log
 echo -e "UDPGW       : 7100-7900" | tee -a /etc/log-create-ssh.log
-echo "OVPN        : TCP 1194 | UDP 2200 | TLS 443"
+echo "OVPN        : TCP 1194 | UDP 2200 | TLS $wsssl"
 echo "WS paths    : / (legacy auto) | /ssh | /ovpn"
 echo "OpenVPN downloads (TLS/WS/WSS need app wrapping)"
 for nfmode in tcp udp tls ws wss; do
-    echo "https://$(cat /etc/xray/domain)/$nfmode.ovpn"
+    echo "https://$(cat /etc/xray/domain)$nfurl/$nfmode.ovpn"
 done
 echo -e "\033[0;34m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m" | tee -a /etc/log-create-ssh.log
 echo -e "Expired On     : $exp" | tee -a /etc/log-create-ssh.log
