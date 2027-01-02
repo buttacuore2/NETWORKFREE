@@ -127,6 +127,19 @@ if '# NF31 flexible GET' not in candidate:
     proxy_pass http://127.0.0.1:$nf_target;""")
         candidate = candidate[:start] + block + candidate[end:]
     candidate += '# NF31 flexible GET\n'
+ssh_policy = base / 'networkfree-ssh.inc'
+if not ssh_policy.exists():
+    with ssh_policy.open('x') as out:
+        out.write('set $nf_ssh_port 69;\nif ($scheme = https) { set $nf_ssh_port 69; }\n')
+if 'include /etc/nginx/networkfree-ssh.inc;' not in candidate:
+    import re
+    candidate, count = re.subn(
+        r'(?m)^(\s*)proxy_pass http://127\.0\.0\.1:\$(nf_target|vpn_port)([^;]*);',
+        r'\1proxy_set_header X-Real-Host "127.0.0.1:$nf_ssh_port";\n\1proxy_pass http://127.0.0.1:$\2\3;',
+        candidate)
+    if count != 4:
+        raise SystemExit('Expected four managed SSH/VPN locations')
+    candidate = 'include /etc/nginx/networkfree-ssh.inc;\n' + candidate
 if candidate == old and updated == orig:
     raise SystemExit(0)
 backup = Path(tempfile.mkdtemp(dir=state.parent, prefix='before-ovpn-'))
