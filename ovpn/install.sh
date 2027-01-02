@@ -16,9 +16,17 @@ generate_profiles() (
     saved=$(mktemp -d /root/nf-profiles-backup.XXXXXXXX)
     cp -a "$out/." "$saved/"
     echo "Previous profiles: $saved"
+    tcp_default=1194
+    udp_default=2200
     http_default=80
     tls_default=443
     if [[ -f /usr/local/sbin/nf-ports.py && -f /var/backups/networkfree443/current.json ]]; then
+        if [[ -s /etc/openvpn/nf3/public-ports.json ]]; then
+            tcp_list=$(python3 -I /usr/local/sbin/nf-ports.py tcp)
+            udp_list=$(python3 -I /usr/local/sbin/nf-ports.py udp)
+            tcp_default=${tcp_list%% *}
+            udp_default=${udp_list%% *}
+        fi
         http_list=$(python3 -I /usr/local/sbin/nf-ports.py ws)
         tls_list=$(python3 -I /usr/local/sbin/nf-ports.py tls)
         http_default=${http_list%% *}
@@ -26,10 +34,10 @@ generate_profiles() (
     fi
     for mode in tcp udp tls ws wss; do
         proto=tcp-client
-        port=1194
+        port=$tcp_default
         note="Direct TCP"
         case $mode in
-            udp) proto=udp; port=2200; note="Direct UDP" ;;
+            udp) proto=udp; port=$udp_default; note="Direct UDP" ;;
             tls) port=$tls_default; note="Requires app TLS wrapping to $host:$tls_default" ;;
             ws) port=$http_default; note="Requires app WebSocket upgrade at /ovpn" ;;
             wss) port=$tls_default; note="Requires app TLS and WebSocket upgrade at /ovpn" ;;
@@ -308,6 +316,21 @@ for item in ports.py:/usr/local/sbin/nf-ports.py check31.py:/root/check31.py nf4
     if [[ -e $dst ]]; then cp -a "$dst" "$tmp/$(basename "$dst").bak"; fi
     install -m 755 "$tmp/${item%:*}" "$dst"
 done
+cat >/etc/systemd/system/nf-public-ports.service <<'PORTUNIT'
+[Unit]
+Description=NETWORKFREE OpenVPN public IPv4 ports
+After=network-online.target netfilter-persistent.service nf-ovpn-net.service
+Wants=network-online.target
+Before=openvpn-server@nf-tcp.service openvpn-server@nf-udp.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/nf-ports.py --restore
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target
+PORTUNIT
+systemctl daemon-reload
+systemctl enable --now nf-public-ports.service
 if [[ ${1:-} == --ports-only ]]; then
     echo "Shared port manager installed. SSH menu 16. Backups in $tmp"
     exit 0
