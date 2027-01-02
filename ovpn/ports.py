@@ -178,7 +178,26 @@ def change_direct(old,new):
                 p=folder/(name+'.ovpn')
                 if p.is_symlink():
                     raise ValueError('Unexpected profile link')
-                data,count=re.subn(r'(?m)^(remote \S+ )\d+
+                data,count=re.subn(r'(?m)^(remote \S+ )\d+$',lambda m:m[1]+str(values[0]),p.read_text())
+                if count!=1:
+                    raise ValueError('Unexpected profile '+str(p))
+                files[p]=data.encode()
+        for p in files:
+            dest=backup/str(p).lstrip('/')
+            dest.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copy2(p,dest)
+        try:
+            rules(new[2:])
+            for p,data in files.items():
+                replace(p,data)
+        except BaseException:
+            for p in files:
+                shutil.copy2(backup/str(p).lstrip('/'),p)
+            rules(old[2:])
+            raise
+        print('Saved IPv4 forwarding. Update router and client ports.')
+
+def menu():
     while True:
         old=ports()+direct()
         print('\nNF SHARED PORTS   SSH / OpenVPN / Xray')
@@ -225,63 +244,5 @@ if __name__=='__main__':
                 rules(d)
     elif len(sys.argv)>1:
         print(' '.join(map(str,(ports()+direct())[{'ws':0,'tls':1,'tcp':2,'udp':3}[sys.argv[1]]])))
-    else:
-        menu()
-,lambda m:m[1]+str(values[0]),p.read_text())
-                if count!=1:
-                    raise ValueError('Unexpected profile '+str(p))
-                files[p]=data.encode()
-        for p in files:
-            dest=backup/str(p).lstrip('/')
-            dest.parent.mkdir(parents=True,exist_ok=True)
-            shutil.copy2(p,dest)
-        try:
-            rules(new[2:])
-            for p,data in files.items():
-                replace(p,data)
-        except BaseException:
-            for p in files:
-                shutil.copy2(backup/str(p).lstrip('/'),p)
-            rules(old[2:])
-            raise
-        print('Saved IPv4 forwarding. Update router and client ports.')
-
-def menu():
-    while True:
-        old=ports()
-        print('\nNF SHARED PORTS   SSH / OpenVPN / Xray')
-        for i,name in enumerate(('WS / HTTP','TLS / WSS / gRPC')):
-            print(name,' '.join(map(str,old[i])))
-        print('First port = default for mobile downloads. Port 80 retains ACME.')
-        action=input('1 Add   2 Replace   3 Remove   4 Set default   0 Back > ').strip()
-        if action=='0':
-            return
-        if action not in ('1','2','3','4'):
-            continue
-        group=input('1 WS / HTTP   2 TLS / WSS / gRPC   0 Back > ').strip()
-        if group not in ('1','2'):
-            continue
-        new=[x[:] for x in old]
-        values=new[int(group)-1]
-        try:
-            n=int(input('New port > ' if action=='1' else 'Existing port > '))
-            if action=='1':
-                values.append(n)
-            elif action=='2':
-                values[values.index(n)]=int(input('New port > '))
-            elif action=='3':
-                values.remove(n)
-            else:
-                values.remove(n)
-                values.insert(0,n)
-            print('WS',new[0],'TLS',new[1])
-            if new!=old and input('Save [y/N] > ').lower()=='y':
-                change(old,new)
-        except (ValueError,OSError,RuntimeError,subprocess.CalledProcessError) as e:
-            print('Error:',e)
-
-if __name__=='__main__':
-    if len(sys.argv)>1:
-        print(' '.join(map(str,ports()[{'ws':0,'tls':1}[sys.argv[1]]])))
     else:
         menu()
