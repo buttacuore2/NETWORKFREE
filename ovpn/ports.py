@@ -197,42 +197,105 @@ def change_direct(old,new):
             raise
         print('Saved IPv4 forwarding. Update router and client ports.')
 
+GROUPS = ('WS / HTTP', 'TLS / WSS / gRPC', 'OpenVPN TCP', 'OpenVPN UDP')
+ACTIONS = ('Add port', 'Replace port', 'Remove port', 'Set default port')
+COLOR = sys.stdout.isatty() and os.getenv('TERM') != 'dumb' and 'NO_COLOR' not in os.environ
+
+
+def ink(value, code):
+    return f'\033[{code}m{value}\033[0m' if COLOR else str(value)
+
+
+def header(title):
+    if COLOR:
+        print('\033[2J\033[H', end='')
+    rule = ink('━' * 46, '33')
+    print(rule)
+    print(ink(('• ' + title + ' •').center(46), '1;33;100'))
+    print(rule)
+
+
+def show_ports(groups):
+    print(ink(' CURRENT PORTS', '1;33'))
+    for label, values in zip(GROUPS, groups):
+        extra = ''.join(', ' + str(n) for n in values[1:])
+        print(' ' + label.ljust(19) + ink(values[0], '1;32') + extra)
+    print(ink(' First port = default for downloads', '32'))
+    print(' Port 80 stays available for ACME.')
+
+
+def choose(title, options, back='Back'):
+    print(ink('\n ' + title, '1;33'))
+    for number, label in enumerate(options, 1):
+        print(' [' + ink('•' + str(number), '1;36') + '] ' + label)
+    print(' [' + ink('•0', '1;31') + '] ' + back)
+    print(ink('━' * 46, '33'))
+    while True:
+        value = input(ink(' Select > ', '1;36')).strip()
+        if value in ('', '0'):
+            return 0
+        if value in map(str, range(1, len(options)+1)):
+            return int(value)
+        print(ink(' Choose a number from the list.', '31'))
+
+
 def menu():
     while True:
-        old=ports()+direct()
-        print('\nNF SHARED PORTS   SSH / OpenVPN / Xray')
-        for i,name in enumerate(('WS / HTTP','TLS / WSS / gRPC','OpenVPN TCP','OpenVPN UDP')):
-            print(name,' '.join(map(str,old[i])))
-        print('First port = default for mobile downloads. Port 80 retains ACME.')
-        action=input('1 Add   2 Replace   3 Remove   4 Set default   0 Back > ').strip()
-        if action=='0':
+        old = ports() + direct()
+        header('NF PORT MANAGER')
+        show_ports(old)
+        action = choose('PORT SETTINGS', ACTIONS)
+        if not action:
             return
-        if action not in ('1','2','3','4'):
+        title = ACTIONS[action-1].upper()
+        header(title)
+        group = choose('SELECT PROTOCOL', GROUPS)
+        if not group:
             continue
-        group=input('1 WS / HTTP   2 TLS / WSS / gRPC   3 OpenVPN TCP   4 OpenVPN UDP   0 Back > ').strip()
-        if group not in ('1','2','3','4'):
-            continue
-        new=[x[:] for x in old]
-        values=new[int(group)-1]
+        new = [row[:] for row in old]
+        values = new[group-1]
+        header(GROUPS[group-1])
+        print(' Current ports   ' + ', '.join(map(str, values)))
         try:
-            n=int(input('New port > ' if action=='1' else 'Existing port > '))
-            if action=='1':
-                values.append(n)
-            elif action=='2':
-                values[values.index(n)]=int(input('New port > '))
-            elif action=='3':
-                values.remove(n)
-            else:
-                values.remove(n)
-                values.insert(0,n)
-            print('WS',new[0],'TLS',new[1],'TCP',new[2],'UDP',new[3])
-            if new!=old and input('Save [y/N] > ').lower()=='y':
-                if group in ("3","4"):
-                    change_direct(old,new)
+            if action != 1:
+                index = choose(title, [str(p) + (' (default)' if i == 0 else '')
+                                       for i,p in enumerate(values)])
+                if not index:
+                    continue
+                index -= 1
+            if action in (1, 2):
+                raw = input(ink(' New port (0 = Back) > ', '1;36')).strip()
+                if raw in ('', '0'):
+                    continue
+                if not raw.isdigit() or not 1 <= int(raw) <= 65535:
+                    raise ValueError('Enter a port between 1 and 65535.')
+                if action == 1:
+                    values.append(int(raw))
                 else:
-                    change(old[:2],new[:2])
-        except (ValueError,OSError,RuntimeError,subprocess.CalledProcessError) as e:
-            print('Error:',e)
+                    values[index] = int(raw)
+            elif action == 3:
+                if len(values) == 1:
+                    raise ValueError('Keep at least one port.')
+                values.pop(index)
+            else:
+                values.insert(0, values.pop(index))
+            if old == new:
+                continue
+            header('REVIEW CHANGES')
+            print(ink(' ' + GROUPS[group-1], '1;33'))
+            print(' Before   ' + ', '.join(map(str, old[group-1])))
+            print(' After    ' + ink(', '.join(map(str, values)), '1;32'))
+            if not choose('CONFIRM', ['Save changes'], 'Cancel'):
+                continue
+            if group in (3, 4):
+                change_direct(old, new)
+            else:
+                change(old[:2], new[:2])
+            print(ink(' Changes saved.', '1;32'))
+        except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError) as e:
+            print(ink(' Error: ' + str(e), '1;31'))
+        input(' Press Enter to return ')
+
 
 if __name__=='__main__':
     if sys.argv[1:]==['--restore']:
