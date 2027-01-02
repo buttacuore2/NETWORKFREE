@@ -26,6 +26,9 @@ echo -e " [\e[36m•16\e[0m] Shared Ports (SSH / OpenVPN / Xray)"
 if [[ -x /usr/local/sbin/nf-hy-menu ]]; then
 echo -e " [\e[36m•17\e[0m] UDP Hysteria"
 fi
+if [[ -x /usr/local/sbin/nf-slowdns ]]; then
+echo -e " [\e[36m•18\e[0m] SlowDNS UDP 53"
+fi
 echo -e " [\e[31m•0\e[0m] Back to NF Menu"
 echo ""
 echo -e "\e[33m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
@@ -33,6 +36,7 @@ echo -e ""
 read -p " Select menu :  "  opt
 echo -e ""
 case $opt in
+18) /usr/local/sbin/nf-slowdns; exec bash /usr/bin/m-sshovpn ;;
 17) /usr/local/sbin/nf-hy-menu; exec bash /usr/bin/m-sshovpn ;;
 1) clear ; usernew ; exit ;;
 2) clear ; trial ; exit ;;
@@ -166,4 +170,5 @@ PYSSH
 x) exit ;;
 *) echo " EREN YEAGER " ; sleep 1 ; m-sshovpn ;;
 esac
+
 
