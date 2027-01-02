@@ -127,6 +127,11 @@ def direct():
 def validate_direct(d,http):
     for i,(proto,default) in enumerate((('tcp',1194),('udp',2200))):
         values=d[i]
+        if proto == 'udp' and os.path.isfile('/etc/nf-hysteria/mode'):
+            with open('/etc/nf-hysteria/mode') as f:
+                hopping = f.read().strip() == '2'
+            if any(n == 36712 or (hopping and 20000 <= n <= 50000) for n in values):
+                raise ValueError('NF Hysteria conflict')
         if not values or len(values)!=len(set(values)):
             raise ValueError('Keep at least one unique port per protocol')
         if any(type(n)!=int or not 1<=n<=65535 or (n in protected and n!=default) for n in values):
@@ -309,3 +314,4 @@ if __name__=='__main__':
         print(' '.join(map(str,(ports()+direct())[{'ws':0,'tls':1,'tcp':2,'udp':3}[sys.argv[1]]])))
     else:
         menu()
+
