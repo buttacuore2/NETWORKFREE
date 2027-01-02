@@ -153,7 +153,7 @@ for port in (8080, 8880):
         continue
     if listening(port) or re.search(r'(?m)^\s*listen\s+(?:\S+:)?%d\b' % port, before):
         raise SystemExit('TCP %d already in use. No listeners changed.' % port)
-    pattern = r'(?m)^([ \t]*listen[ \t]+(?:\[::\]:)?)80([ \t]*[^;\n]*;)'
+    pattern = r'(?m)^([ \t]*listen[ \t]+(?:\[::\]:)?)80\b([ \t]*[^;\n]*;)'
     def extra(m):
         return m[0] + '\n' + m[1] + str(port) + m[2] + ' ' + marker
     after, count = re.subn(pattern, extra, after)
