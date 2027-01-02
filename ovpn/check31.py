@@ -1,4 +1,5 @@
 """Optional local checks only. No credentials or changes to service configuration."""
+import json
 import os
 import socket
 import ssl
@@ -9,9 +10,11 @@ context = ssl.create_default_context()
 context.set_alpn_protocols(['http/1.1'])
 
 
+ws,tls = json.loads(Path('/var/backups/networkfree443/current.json').read_text()).get('shared_ports',[[80,8080,8880],[443]])
+
 def connect(port):
     s = socket.create_connection(('127.0.0.1', port), 6)
-    return context.wrap_socket(s, server_hostname=host) if port == 443 else s
+    return context.wrap_socket(s, server_hostname=host) if port in tls else s
 
 
 def probe(port, path, vpn):
@@ -37,9 +40,9 @@ def probe(port, path, vpn):
 
 
 failed = 0
-for port in (80, 8080, 8880, 443):
+for port in ws + tls:
     cases = [('/', False), ('/', True), ('/ssh', False), ('/ovpn', True)]
-    if port == 443:
+    if port in tls:
         cases.append(('', True))
     for path, vpn in cases:
         label = (port, path or 'outer TLS', 'OpenVPN' if vpn else 'SSH')
