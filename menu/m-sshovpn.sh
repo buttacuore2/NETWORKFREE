@@ -138,7 +138,7 @@ PYSSH
 15)
     clear
     echo -e "\e[100;33m    NF OPENVPN ACCOUNTS & PROFILES    \e[0m"
-    echo "Profiles in" /root/nf-profiles"
+    echo "Profiles in /root/nf-profiles"
     ls /root/nf-profiles
     getent group nf-ovpn
     echo -e " [\e[36m•1\e[0m] Allow existing SSH user"
