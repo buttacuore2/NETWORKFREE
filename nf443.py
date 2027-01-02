@@ -347,6 +347,14 @@ def grpc_test(name, service):
             and re.search(r'(?im)^grpc-status:\s*0\s*$', headers), 'Expected a gRPC response over HTTP/2.')
 
 
+def shared_ports():
+    if STATE.exists():
+        configured = json.loads(STATE.read_text()).get('shared_ports')
+        if configured:
+            return configured
+    return ([80,8080,8880] if '# NF HTTP 8880' in SITE.read_text() else [80]), [443]
+
+
 def route_tests(name, pin):
     failures = []
     def test(label, action, *args):
@@ -356,15 +364,12 @@ def route_tests(name, pin):
         except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
             print('FAIL:', label, str(exc))
             failures.append(label)
-    ports = (80, 443)
-    if '# NF HTTP 8880' in SITE.read_text():
-        ports += (8080, 8880)
-    for port in ports:
+    for port in shared_ports()[0] + [443]:
         for path in ['/vless', '/vmess', '/trojan-ws', '/ss-ws', '/']:
             label = 'legacy SSH upgrade' if path == '/' else 'WebSocket ' + path
-            test(str(port) + ' ' + label, ws_test, name, port, path, pin)
+            test(str(TLS_PORT if port == 443 else port) + ' ' + label, ws_test, name, port, path, pin)
     for service in ['vless-grpc', 'vmess-grpc', 'trojan-grpc', 'ss-grpc']:
-        test('443 gRPC ' + service, grpc_test, name, service)
+        test(str(TLS_PORT) + ' gRPC ' + service, grpc_test, name, service)
     require(not failures, 'Some upstream checks failed. Review individual services.')
     print('Local route probes passed. Check user authentication and public access separately.')
 
@@ -486,11 +491,11 @@ def route(state, target):
     require(len(found) == 1, 'Expected one managed Stunnel destination.')
     match = found[0]
     old = match[1]
-    print('SSH TLS 443 ->', old, '->', labels[old])
+    print('SSH TLS',shared_ports()[1],'->', old, '->', labels[old])
     if target == 'status':
         return
     if target == 'menu':
-        print('Applies to all new SSH/TLS connections on 443.')
+        print('Applies to all new SSH/TLS connections on all TLS ports.')
         print('1) 222 -> OpenSSH (default)\n2) 777 -> Dropbear\n0) Back')
         choice = input('Select [0-2]: ').strip()
         if choice == '0':
@@ -522,14 +527,14 @@ def route(state, target):
         for attempt in range(5):
             time.sleep(.6)
             try:
-                reached = check_ssh(state['web'], 443, pin(), True)
+                reached = check_ssh(state['web'], shared_ports()[1][0], pin(), True)
                 if expected.lower() in reached.lower():
                     break
             except (OSError, RuntimeError):
                 pass
         else:
-            raise RuntimeError('Port 443 did not reach the selected SSH server.')
-        probes(state['web'], 443, pin())
+            raise RuntimeError('Shared TLS did not reach the selected SSH server.')
+        probes(state['web'], shared_ports()[1][0], pin())
         state['hashes'][str(CFG)] = digest(CFG)
         write(STATE, json.dumps(state, indent=2), 0o600)
     except BaseException:
@@ -538,7 +543,7 @@ def route(state, target):
         write(STATE, previous, 0o600)
         run('systemctl', 'reload', SERVICE)
         raise
-    print('Saved SSH TLS 443 ->', target, '->', labels[target])
+    print('Saved SSH TLS',shared_ports()[1],'->', target, '->', labels[target])
 
 
 def main():
@@ -560,10 +565,11 @@ def main():
                     route(state, args.target)
                 elif args.command == 'ports':
                     run('systemctl', 'is-active', '--quiet', SERVICE)
-                    require('nginx' in listener(443) and 'stunnel' in listener(222), 'Check 443 and 222 first.')
+                    require('nginx' in listener(shared_ports()[1][0]) and 'stunnel' in listener(222), 'Check 443 and 222 first.')
                     display_ports(state, True)
                 else:
-                    probes(state['web'], 443, pin())
+                    for active_port in shared_ports()[1]:
+                        probes(state['web'], active_port, pin())
             return
         require(not STATE.exists(), 'Existing migration found. Use its original tool.')
         name = check_names()
