@@ -16,15 +16,23 @@ generate_profiles() (
     saved=$(mktemp -d /root/nf-profiles-backup.XXXXXXXX)
     cp -a "$out/." "$saved/"
     echo "Previous profiles: $saved"
+    http_default=80
+    tls_default=443
+    if [[ -f /usr/local/sbin/nf-ports.py && -f /var/backups/networkfree443/current.json ]]; then
+        http_list=$(python3 -I /usr/local/sbin/nf-ports.py ws)
+        tls_list=$(python3 -I /usr/local/sbin/nf-ports.py tls)
+        http_default=${http_list%% *}
+        tls_default=${tls_list%% *}
+    fi
     for mode in tcp udp tls ws wss; do
         proto=tcp-client
         port=1194
         note="Direct TCP"
         case $mode in
             udp) proto=udp; port=2200; note="Direct UDP" ;;
-            tls) port=443; note="Requires app TLS wrapping to $host:443" ;;
-            ws) port=80; note="Requires app WebSocket upgrade at /ovpn" ;;
-            wss) port=443; note="Requires app TLS and WebSocket upgrade at /ovpn" ;;
+            tls) port=$tls_default; note="Requires app TLS wrapping to $host:$tls_default" ;;
+            ws) port=$http_default; note="Requires app WebSocket upgrade at /ovpn" ;;
+            wss) port=$tls_default; note="Requires app TLS and WebSocket upgrade at /ovpn" ;;
         esac
         for kind in desktop mobile; do
             dest="$out/mobile/$mode.ovpn"
@@ -77,12 +85,18 @@ if [[ ${1:-} == --profiles-only ]]; then
 fi
 tmp=$(mktemp -d /root/nf3.XXXXXXXX)
 echo "Installer files and backups: $tmp"
-url=https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/${NF_REF:-v3.1}
-for f in nf443.py ovpn/bridge.py ovpn/routes.py menu/m-sshovpn.sh ssh/usernew.sh ssh/trial.sh; do
+url=https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/${NF_REF:-v3.2-ports}
+for f in nf443.py ovpn/ports.py ovpn/check31.py ovpn/bridge.py ovpn/routes.py menu/m-sshovpn.sh ssh/usernew.sh ssh/trial.sh; do
     curl -fsSL --retry 2 "$url/$f" -o "$tmp/$(basename "$f")"
 done
 dir=/etc/openvpn/nf3
-if [[ ${1:-} == --upgrade ]]; then
+if [[ ${1:-} == --ports-only ]]; then
+    [[ -s /etc/nginx/networkfree-ssh.inc && -f /var/backups/networkfree443/current.json ]]
+    grep -qF '# NF31 flexible GET' /etc/nginx/networkfree-443.routes
+    if ! grep -q '"shared_ports"' /var/backups/networkfree443/current.json; then
+        grep -qF '# NF HTTP 8880' /etc/nginx/conf.d/xray.conf
+    fi
+elif [[ ${1:-} == --upgrade ]]; then
     tcp=/etc/openvpn/server/nf-tcp.conf
     bridge=/usr/local/bin/nf-vpn-bridge.py
     [[ -f $dir/managed && -f $tcp && -f $bridge ]]
@@ -289,10 +303,14 @@ sleep 2
 for s in openvpn-server@nf-tcp openvpn-server@nf-udp nf-ovpn; do systemctl is-active "$s" || diagnose "$s"; done
 python3 -I "$tmp/routes.py"
 fi
-for item in nf443.py:/root/nf443-shared.py m-sshovpn.sh:/usr/bin/m-sshovpn usernew.sh:/usr/bin/usernew trial.sh:/usr/bin/trial; do
+for item in ports.py:/usr/local/sbin/nf-ports.py check31.py:/root/check31.py nf443.py:/root/nf443-shared.py m-sshovpn.sh:/usr/bin/m-sshovpn usernew.sh:/usr/bin/usernew trial.sh:/usr/bin/trial; do
     dst=${item#*:}
     if [[ -e $dst ]]; then cp -a "$dst" "$tmp/$(basename "$dst").bak"; fi
     install -m 755 "$tmp/${item%:*}" "$dst"
 done
+if [[ ${1:-} == --ports-only ]]; then
+    echo "Shared port manager installed. SSH menu 16. Backups in $tmp"
+    exit 0
+fi
 python3 -I /root/nf443-shared.py ports
 echo "OpenVPN profiles in /root/nf-profiles. Use SSH menu 15 to authorize existing users."
