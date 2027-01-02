@@ -57,13 +57,13 @@ fail() {
         rm -f "$unit"
     fi
     systemctl daemon-reload
-    systemctl reset-failed dropbear.service || true
+    if systemctl is-failed --quiet dropbear.service; then systemctl reset-failed dropbear.service; fi
     systemctl restart dropbear.service || true
     echo "Dropbear configuration reverted. Check service status." >&2
     exit 1
 }
 systemctl daemon-reload || fail
-systemctl reset-failed dropbear.service || true
+if systemctl is-failed --quiet dropbear.service; then systemctl reset-failed dropbear.service; fi
 systemctl restart dropbear.service || fail
 sleep 2
 systemctl is-active --quiet dropbear.service || fail
