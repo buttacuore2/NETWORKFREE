@@ -13,7 +13,7 @@ echo -e " [\e[36m•3\e[0m] Renew SSH & WS Account         [\e[36m•10\e[0m] Us
 echo -e " [\e[36m•4\e[0m] Delete SSH & WS Account        [\e[36m•11\e[0m] Change Banner SSH"
 echo -e " [\e[36m•5\e[0m] Check User Login SSH & WS      [\e[36m•12\e[0m] Set Lock User "
 echo -e " [\e[36m•6\e[0m] List Member SSH & WS           [\e[36m•13\e[0m] Set Unlock User "
-echo -e " [\e[36m•7\e[0m] Delete User Expired SSH & WS   [\e[36m•14\e[0m] SSH SSL/TLS 443 Routing"
+echo -e " [\e[36m•7\e[0m] Delete User Expired SSH & WS   [\e[36m•14\e[0m] SSH Routing Manager"
 echo -e " [\e[36m•15\e[0m] OpenVPN Accounts & Profiles"
 echo -e " [\e[31m•0\e[0m] Back to NF Menu"
 echo ""
@@ -37,7 +37,87 @@ case $opt in
 13) clear ; user-unlock ; exit ;;
 14)
     clear
-    python3 -I /root/nf443-shared.py route
+    if ! grep -qF 'include /etc/nginx/networkfree-ssh.inc;' /etc/nginx/networkfree-443.routes; then
+        python3 -I /root/nf443-shared.py route
+    else
+        python3 -I - 3<&0 <<'PYSSH'
+import os, re, sys, subprocess, tempfile, fcntl, socket
+from pathlib import Path
+tty = os.fdopen(3)
+policy = Path('/etc/nginx/networkfree-ssh.inc')
+tls = ['python3', '-I', '/root/nf443-shared.py', 'route']
+names = {'22':'OpenSSH', '69':'Dropbear'}
+def ask(prompt):
+    print(prompt, end='', flush=True)
+    line = tty.readline()
+    return line.strip() if line else '0'
+def save(data):
+    with tempfile.NamedTemporaryFile(dir=policy.parent, mode='w', delete=False) as f:
+        f.write(data)
+    os.replace(f.name, policy)
+def apply(choice, port):
+    with open('/run/nf-ssh-policy.lock','a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        original = policy.read_text()
+        ws, wss = read(original)
+        if choice in ('1','2','4','5'):
+            with socket.create_connection(('127.0.0.1',int(port)),3):
+                pass
+            if choice != '2':
+                ws = port
+            if choice != '1':
+                wss = port
+            data = 'set $nf_ssh_port %s;\nif ($scheme = https) { set $nf_ssh_port %s; }\n' % (ws,wss)
+            save(data)
+        try:
+            if policy.read_text() != original:
+                subprocess.run(['nginx','-t'],check=True)
+                subprocess.run(['systemctl','reload','nginx'],check=True)
+            if choice in ('3','4','5'):
+                subprocess.run(tls + ['222' if port=='22' else '777'],check=True)
+        except BaseException:
+            if policy.read_text() != original:
+                save(original)
+                subprocess.run(['systemctl','reload','nginx'],check=True)
+            raise
+def read(data):
+    m = re.fullmatch(r'set \$nf_ssh_port (22|69);\nif \(\$scheme = https\) \{ set \$nf_ssh_port (22|69); \}\n', data)
+    if not m:
+        sys.exit('Unexpected SSH policy. Review '+str(policy))
+    return m.groups()
+def row(n,name):
+    print(' [\033[36m•%s\033[0m] %s' % (n,name))
+while True:
+    ws,wss = read(policy.read_text())
+    print('\n\033[33m       NF SSH ROUTING MANAGER\033[0m')
+    print(' SSH WS   80  ->',names[ws],ws)
+    print(' SSH WSS  443 ->',names[wss],wss,flush=True)
+    subprocess.run(tls+['status'],check=True)
+    print(' New connections only')
+    for i,label in enumerate(['SSH WS 80','SSH WSS 443','SSH SSL/TLS 443','All to OpenSSH','All to Dropbear'],1):
+        row(i,label)
+    row(0,'Back')
+    choice = ask(' Select [0-5] > ')
+    if choice == '0':
+        break
+    if choice in ('1','2','3'):
+        row(1,'OpenSSH')
+        row(2,'Dropbear')
+        row(0,'Back')
+        selected = ask(' Select [0-2] > ')
+        if selected not in ('1','2'):
+            continue
+        port = '22' if selected=='1' else '69'
+    elif choice in ('4','5'):
+        port = '22' if choice=='4' else '69'
+    else:
+        continue
+    try:
+        apply(choice,port)
+    except (OSError,subprocess.CalledProcessError) as err:
+        print('Switch failed:',err)
+PYSSH
+    fi
     read -rp "Press Enter to return " _
     exec bash /usr/bin/m-sshovpn
     ;;
