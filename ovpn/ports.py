@@ -130,7 +130,9 @@ def validate_direct(d,http):
         if proto == 'udp' and os.path.isfile('/etc/nf-hysteria/mode'):
             with open('/etc/nf-hysteria/mode') as f:
                 hopping = f.read().strip() == '2'
-            if any(n == 36712 or (hopping and 20000 <= n <= 50000) for n in values):
+            bounds = Path('/etc/nf-hysteria/ports')
+            lo,hi = map(int,bounds.read_text().split()) if bounds.exists() else ((20000,50000) if hopping else (36712,36712))
+            if any(lo <= n <= hi for n in values):
                 raise ValueError('NF Hysteria conflict')
         if not values or len(values)!=len(set(values)):
             raise ValueError('Keep at least one unique port per protocol')
