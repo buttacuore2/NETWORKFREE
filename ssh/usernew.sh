@@ -15,7 +15,8 @@ echo -e "\033[0;34m━━━━━━━━━━━━━━━━━━━━�
 echo -e "\E[0;41;36m            NT SSH Account            \E[0m"
 echo -e "\033[0;34m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
 read -p "Username : " Login
-read -p "Password : " Pass
+read -rsp "Password : " Pass
+echo
 read -p "Expired (hari): " masaaktif
 
 IP=$(curl -sS ifconfig.me);
@@ -45,7 +46,10 @@ sleep 1
 clear
 useradd -e `date -d "$masaaktif days" +"%Y-%m-%d"` -s /bin/false -G nf-ovpn -M -- "$Login" || exit 1
 exp="$(chage -l $Login | grep "Account expires" | awk -F": " '{print $2}')"
-echo -e "$Pass\n$Pass\n"|passwd $Login &> /dev/null
+printf '%s:%s\n' "$Login" "$Pass" | chpasswd || exit 1
+if [[ -f /etc/nf-hysteria/auth-key ]] && getent group nf-hy >/dev/null; then
+    usermod -aG nf-hy -- "$Login" || exit 1
+fi
 PID=`ps -ef |grep -v grep | grep sshws |awk '{print $2}'`
 
 if [[ ! -z "${PID}" ]]; then
@@ -53,7 +57,10 @@ echo -e "\033[0;34m━━━━━━━━━━━━━━━━━━━━�
 echo -e "\E[0;41;36m            NT SSH Account            \E[0m" | tee -a /etc/log-create-ssh.log
 echo -e "\033[0;34m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m" | tee -a /etc/log-create-ssh.log
 echo -e "Username    : $Login" | tee -a /etc/log-create-ssh.log
-echo -e "Password    : $Pass" | tee -a /etc/log-create-ssh.log
+printf 'Password    : %s\n' "$Pass"
+if [[ -f /etc/nf-hysteria/auth-key ]] && id -nG "$Login" | tr ' ' '\n' | grep -qx nf-hy; then
+    printf 'HY Auth     : %s:%s\n' "$Login" "$Pass"
+fi
 echo -e "Expired On  : $exp" | tee -a /etc/log-create-ssh.log
 echo -e "\033[0;34m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m" | tee -a /etc/log-create-ssh.log
 echo -e "IP          : $IP" | tee -a /etc/log-create-ssh.log
@@ -86,7 +93,10 @@ echo -e "\033[0;34m━━━━━━━━━━━━━━━━━━━━�
 echo -e "\E[0;41;36m            NT SSH Account            \E[0m" | tee -a /etc/log-create-ssh.log
 echo -e "\033[0;34m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m" | tee -a /etc/log-create-ssh.log
 echo -e "Username    : $Login" | tee -a /etc/log-create-ssh.log
-echo -e "Password    : $Pass" | tee -a /etc/log-create-ssh.log
+printf 'Password    : %s\n' "$Pass"
+if [[ -f /etc/nf-hysteria/auth-key ]] && id -nG "$Login" | tr ' ' '\n' | grep -qx nf-hy; then
+    printf 'HY Auth     : %s:%s\n' "$Login" "$Pass"
+fi
 echo -e "Expired On  : $exp" | tee -a /etc/log-create-ssh.log
 echo -e "\033[0;34m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m" | tee -a /etc/log-create-ssh.log
 echo -e "IP          : $IP" | tee -a /etc/log-create-ssh.log
@@ -119,3 +129,4 @@ fi
 echo "" | tee -a /etc/log-create-ssh.log
 read -n 1 -s -r -p "Press any key to back on menu"
 m-sshovpn
+
