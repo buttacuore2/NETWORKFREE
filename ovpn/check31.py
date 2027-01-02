@@ -37,7 +37,7 @@ def probe(port, path, vpn):
 
 
 failed = 0
-for port in (80, 443):
+for port in (80, 8080, 8880, 443):
     cases = [('/', False), ('/', True), ('/ssh', False), ('/ovpn', True)]
     if port == 443:
         cases.append(('', True))
