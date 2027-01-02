@@ -18,18 +18,20 @@ async def bridge(peer, path=None):
     try:
         if raw:
             head = await asyncio.wait_for(peer.readuntil(b'\r\n\r\n'), 8)
+            ssh22 = b'x-real-host: 127.0.0.1:22' in head.lower().split(b'\r\n')
             target = head.split(b' ', 2)[1].split(b'?', 1)[0]
             if not head.startswith(b'GET ') or target not in (b'/', b'/ssh', b'/ovpn'):
                 return
             path.write(b'HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n')
             await path.drain()
         else:
+            ssh22 = peer.request_headers.get('X-Real-Host') == '127.0.0.1:22'
             target = path.split('?', 1)[0].encode()
             if target not in (b'/ovpn', b'/ssh'):
                 await peer.close(code=1008)
                 return
 
-        port = 1194 if target == b'/ovpn' else 69
+        port = 1194 if target == b'/ovpn' else (22 if ssh22 else 69)
         prefix = b''
         if target == b'/':
             # Server-first SSH needs a banner. Buffer fragmented client prefixes.
