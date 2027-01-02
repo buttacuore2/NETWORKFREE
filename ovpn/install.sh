@@ -97,6 +97,9 @@ url=https://raw.githubusercontent.com/buttacuore2/NETWORKFREE/${NF_REF:-v3.2-por
 for f in nf443.py ovpn/ports.py ovpn/check31.py ovpn/bridge.py ovpn/routes.py menu/m-sshovpn.sh ssh/usernew.sh ssh/trial.sh; do
     curl -fsSL --retry 2 "$url/$f" -o "$tmp/$(basename "$f")"
 done
+for file in m-sshovpn.sh usernew.sh trial.sh; do
+    bash -n "$tmp/$file"
+done
 dir=/etc/openvpn/nf3
 if [[ ${1:-} == --ports-only ]]; then
     [[ -s /etc/nginx/networkfree-ssh.inc && -f /var/backups/networkfree443/current.json ]]
