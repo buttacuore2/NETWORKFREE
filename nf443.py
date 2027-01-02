@@ -356,7 +356,10 @@ def route_tests(name, pin):
         except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
             print('FAIL:', label, str(exc))
             failures.append(label)
-    for port in (80, 443):
+    ports = (80, 443)
+    if '# NF HTTP 8880' in SITE.read_text():
+        ports += (8080, 8880)
+    for port in ports:
         for path in ['/vless', '/vmess', '/trojan-ws', '/ss-ws', '/']:
             label = 'legacy SSH upgrade' if path == '/' else 'WebSocket ' + path
             test(str(port) + ' ' + label, ws_test, name, port, path, pin)
