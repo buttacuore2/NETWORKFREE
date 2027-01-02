@@ -22,32 +22,20 @@ cd /etc/nf-hysteria
 while true; do
     printf '\n\033[100;33m    NF UDP HYSTERIA    \033[0m\n'
     python3 -I /usr/local/sbin/nf-hy-settings.py status || true
-    printf ' [\033[36m•1\033[0m] Issue / rotate user token\n [\033[36m•2\033[0m] Revoke at next login\n [\033[36m•3\033[0m] List issued accounts\n [\033[36m•4\033[0m] Service status\n [\033[36m•5\033[0m] Show Obfs\n [\033[36m•6\033[0m] Change Obfs\n [\033[36m•7\033[0m] Disable Obfs\n [\033[36m•8\033[0m] Change Hysteria version\n [\033[36m•9\033[0m] Change UDP ports\n [\033[31m•0\033[0m] Back\n'
+    printf ' [\033[36m•1\033[0m] Allow existing SSH user\n [\033[36m•2\033[0m] Revoke at next login\n [\033[36m•3\033[0m] List authorized SSH users\n [\033[36m•4\033[0m] Service status\n [\033[36m•5\033[0m] Show Obfs\n [\033[36m•6\033[0m] Change Obfs\n [\033[36m•7\033[0m] Disable Obfs\n [\033[36m•8\033[0m] Change Hysteria version\n [\033[36m•9\033[0m] Change UDP ports\n [\033[31m•0\033[0m] Back\n'
     read -rp ' Select > ' a
     case $a in
     0) exit ;;
     1|2)
         read -rp ' SSH username > ' u
         [[ $u =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || continue
-        if [[ $a == 2 ]]; then rm -f -- "users/$u"; continue; fi
+        if [[ $a == 2 ]]; then gpasswd -d "$u" nf-hy || true; continue; fi
         uid=$(id -u "$u") || continue
         ((uid>=1000 && uid<65534)) || continue
-        read -rp ' Valid days (1-365) > ' days
-        [[ $days =~ ^[1-9][0-9]{0,2}$ ]] && ((days<=365)) || continue
-        end=$(($(date +%s)+days*86400))
-        expiry=$(getent shadow "$u" | cut -d: -f8)
-        if [[ $expiry =~ ^[0-9]+$ ]] && ((expiry*86400<end)); then end=$((expiry*86400)); fi
-        if ((end<=$(date +%s))); then echo Expired; continue; fi
-        token=$(openssl rand -hex 20)
-        digest=$(printf %s "$token" | sha256sum | cut -d' ' -f1)
-        tmp=$(mktemp)
-        printf '%s %s %s\n' "$uid" "$end" "$digest" >"$tmp"
-        install -m 640 -g nfhy "$tmp" "users/$u"
-        rm -f "$tmp"
-        printf ' Auth (save now)  %s:%s\n' "$u" "$token"
-        date -d "@$end"
+        usermod -aG nf-hy -- "$u" || continue
+        printf ' Auth  %s:<SSH password>\n' "$u"
         ;;
-    3) ls -1 users ;;
+    3) getent group nf-hy | cut -d: -f4 | tr ',' '\n' ;;
     4) systemctl status nf-hysteria --no-pager || true ;;
     [5-9]) python3 -I /usr/local/sbin/nf-hy-settings.py "$a" || true ;;
     esac
@@ -87,11 +75,11 @@ def secret(c):
 def build(c,v,key,p):
     if ('tls' in c)!=(v=='2'):
         tls=c['tls'] if 'tls' in c else {k:c[k] for k in ('cert','key')}
-        cmd=str(D/'auth')
+        url='http://127.0.0.1:984/'+(D/'auth-key').read_text().strip()
         if v=='1':
-            c=dict(tls,up_mbps=1000,down_mbps=1000,auth=dict(mode='external',config=dict(cmd=cmd)))
+            c=dict(tls,up_mbps=1000,down_mbps=1000,auth=dict(mode='external',config=dict(http=url)))
         else:
-            c=dict(tls=tls,bandwidth=dict(up='1 gbps',down='1 gbps'),auth=dict(type='command',command=cmd))
+            c=dict(tls=tls,bandwidth=dict(up='1 gbps',down='1 gbps'),auth=dict(type='http',http=dict(url=url)))
     c['listen']=':'+str(p)
     c.pop('obfs',None)
     if key:
@@ -252,6 +240,178 @@ install_menu(){
     install -m 755 "$tmp/settings.py" /usr/local/sbin/nf-hy-settings.py
     install -m 755 "$tmp/hy-menu" /usr/local/sbin/nf-hy-menu
 }
+enable_auth(){
+    cp -a /usr/bin/usernew /usr/bin/trial "$tmp/"
+    mkdir "$tmp/accounts"
+    cp "$tmp/usernew" "$tmp/trial" "$tmp/accounts/"
+    python3 -I - "$tmp/accounts" <<'ACCOUNTS'
+from pathlib import Path
+import sys
+for name in ('usernew','trial'):
+    p=Path(sys.argv[1])/name
+    s=p.read_text()
+    if 'nf-hy' not in s:
+        s=s.replace('read -p "Password : " Pass','read -rsp "Password : " Pass\necho')
+        s=s.replace('Pass=1\n','Pass=$(openssl rand -hex 10) || exit 1\n')
+        s=s.replace('echo Setting Password: $Pass','')
+        s=s.replace('echo -e "$Pass\\n$Pass\\n"|passwd $Login &> /dev/null',"""printf '%s:%s\\n' "$Login" "$Pass" | chpasswd || exit 1
+if [[ -f /etc/nf-hysteria/auth-key ]] && getent group nf-hy >/dev/null; then
+    usermod -aG nf-hy -- "$Login" || exit 1
+fi""")
+        for pad in ('   ','    '):
+            old='echo -e "Password'+pad+': $Pass"'
+            s=s.replace(old+' | tee -a /etc/log-create-ssh.log',old)
+            s=s.replace(old,"""printf 'Password    : %s\\n' "$Pass"
+if [[ -f /etc/nf-hysteria/auth-key ]] && id -nG "$Login" | tr ' ' '\\n' | grep -qx nf-hy; then
+    printf 'HY Auth     : %s:%s\\n' "$Login" "$Pass"
+fi""")
+    if 'usermod -aG nf-hy' not in s or 'HY Auth' not in s:
+        sys.exit('Unrecognized account script '+name)
+    p.write_text(s)
+
+ACCOUNTS
+    bash -n "$tmp/accounts/usernew"
+    bash -n "$tmp/accounts/trial"
+    if ! test -x /usr/bin/pamtester; then
+        apt-get update
+        apt-get install -y --no-remove pamtester
+    fi
+    getent group nf-hy >/dev/null || groupadd --system nf-hy
+    if ! test -s "$D/auth-key"; then openssl rand -hex 32 >"$D/auth-key"; fi
+    chmod 600 "$D/auth-key"
+    cat >"$tmp/nf-hy-pam.py" <<'HANDLER'
+import base64, hmac, json, os, re, socket, subprocess, pwd, grp
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+def verify(obj):
+    raw = (base64.b64decode(obj['payload'],validate=True).decode()
+           if 'payload' in obj else obj['auth'])
+    user, sep, password = raw.partition(':')
+    if not sep or not password or not re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_.-]{0,63}',user):
+        return ''
+    if any(c in password for c in '\r\n\0') or len(password.encode())>511:
+        return ''
+    account=pwd.getpwnam(user)
+    if not 1000<=account.pw_uid<65534 or user not in grp.getgrnam('nf-hy').gr_mem:
+        return ''
+    result=subprocess.run(['/usr/bin/pamtester','nf-hy',user,'authenticate','acct_mgmt'],
+                          input=(password+'\n').encode(),stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL,timeout=7)
+    return user if result.returncode==0 else ''
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args):
+        pass
+    def do_POST(self):
+        name=''
+        try:
+            n=int(self.headers.get('Content-Length','0'))
+            if 0<n<=4096 and hmac.compare_digest(self.path,self.server.secret):
+                name=verify(json.loads(self.rfile.read(n)))
+        except Exception:
+            pass
+        body=json.dumps(dict(ok=bool(name),id=name)).encode()
+        self.send_response(200)
+        self.send_header('Content-Type','application/json')
+        self.send_header('Content-Length',str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+class Server(HTTPServer):
+    def get_request(self):
+        sock,addr=super().get_request()
+        sock.settimeout(4)
+        return sock,addr
+    def handle_error(self,*args):
+        pass
+
+if __name__=='__main__':
+    if os.environ.get('LISTEN_PID')!=str(os.getpid()) or os.environ.get('LISTEN_FDS')!='1':
+        raise SystemExit(1)
+    server=Server(('127.0.0.1',984),Handler,bind_and_activate=False)
+    server.socket.close()
+    server.socket=socket.socket(fileno=3)
+    server.secret='/'+Path('/etc/nf-hysteria/auth-key').read_text().strip()
+    server.serve_forever()
+
+HANDLER
+    python3 -I -m py_compile "$tmp/nf-hy-pam.py"
+    install -m 700 "$tmp/nf-hy-pam.py" /usr/local/sbin/nf-hy-pam.py
+    cat >/etc/pam.d/nf-hy <<'PAM'
+auth requisite pam_succeed_if.so quiet uid >= 1000
+auth requisite pam_succeed_if.so quiet user ingroup nf-hy
+auth required pam_unix.so
+account required pam_unix.so
+PAM
+    cat >/etc/systemd/system/nf-hy-auth.socket <<'SOCK'
+[Unit]
+Description=NETWORKFREE local Hysteria authentication socket
+[Socket]
+ListenStream=127.0.0.1:984
+[Install]
+WantedBy=sockets.target
+SOCK
+    cat >/etc/systemd/system/nf-hy-auth.service <<'SERVER'
+[Unit]
+Description=NETWORKFREE Hysteria PAM
+Requires=nf-hy-auth.socket
+After=nf-hy-auth.socket
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/nf-hy-pam.py
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+NoNewPrivileges=true
+LimitCORE=0
+Restart=on-failure
+SERVER
+    install -d /etc/systemd/system/nf-hysteria.service.d
+    printf '[Unit]\nRequires=nf-hy-auth.socket\nAfter=nf-hy-auth.socket\n' >/etc/systemd/system/nf-hysteria.service.d/auth.conf
+    chmod 644 /etc/systemd/system/nf-hy-auth.{socket,service} /etc/systemd/system/nf-hysteria.service.d/auth.conf
+    systemctl daemon-reload
+    systemctl enable --now nf-hy-auth.socket
+    systemctl restart nf-hy-auth.service
+    python3 -I - <<'PROBE'
+import json,urllib.request
+from pathlib import Path
+url='http://127.0.0.1:984/'+Path('/etc/nf-hysteria/auth-key').read_text().strip()
+with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url,b'{}',timeout=5) as reply:
+    if json.load(reply).get('ok') is not False: raise SystemExit('Authentication check failed')
+PROBE
+    install -m 755 "$tmp/accounts/usernew" /usr/bin/usernew
+    install -m 755 "$tmp/accounts/trial" /usr/bin/trial
+}
+if [[ ${1:-} == --menu-only && ! -s $D/auth-key ]]; then echo 'Use --ssh-auth to migrate token accounts first'; exit 1; fi
+if [[ ${1:-} == --ssh-auth ]]; then
+    test -s "$D/server.json"
+    test -s "$D/version"
+    grep -q 'NF Hysteria conflict' "$tmp/updated.py"
+    cp -a /usr/local/sbin/nf-hy-menu "$tmp/"
+    enable_auth
+    python3 -I - "$tmp" <<'MIGRATE'
+import json,sys
+from pathlib import Path
+d=Path('/etc/nf-hysteria')
+c=json.loads((d/'server.json').read_text())
+url='http://127.0.0.1:984/'+(d/'auth-key').read_text().strip()
+v=(d/'version').read_text().strip()
+if v not in ('1','2'): raise SystemExit('Invalid version')
+c['auth']=dict(mode='external',config=dict(http=url)) if v=='1' else dict(type='http',http=dict(url=url))
+(Path(sys.argv[1])/'server.json').write_text(json.dumps(c))
+MIGRATE
+    install -m 640 -g nfhy "$tmp/server.json" "$D/server.json"
+    if ! systemctl restart nf-hysteria || ! sleep 2 || ! systemctl is-active --quiet nf-hysteria; then
+        cp -a "$tmp/nf-hysteria/server.json" "$D/server.json"
+        systemctl restart nf-hysteria
+        echo 'Restored previous server.json'
+        exit 1
+    fi
+    install -m 755 "$tmp/updated.py" "$P"
+    install_menu
+    echo 'SSH authentication enabled. Authorize existing users in menu 17 > 1.'
+    exit 0
+fi
 if [[ ${1:-} == --menu-only ]]; then
     test -s "$D/server.json"
     grep -q 'NF Hysteria conflict' "$tmp/updated.py"
@@ -322,24 +482,7 @@ if id nfhy >/dev/null 2>&1; then
 else useradd --system --user-group --no-create-home --shell /usr/sbin/nologin nfhy; fi
 install -d -m 750 -g nfhy "$D" "$D/users"
 install -m 755 "$tmp/hy" /usr/local/bin/nf-hysteria
-cat >"$D/auth" <<'AUTH'
-#!/usr/bin/python3 -I
-import hashlib,hmac,pwd,re,sys,time
-from pathlib import Path
-u,_,token=sys.argv[2].partition(':')
-if not re.fullmatch('[a-zA-Z0-9_][a-zA-Z0-9_.-]*',u) or not token:
-    sys.exit(1)
-try:
-    uid,end,digest=(Path(__file__).parent/'users'/u).read_text().split()
-    if int(uid)>=1000 and pwd.getpwnam(u).pw_uid==int(uid) and time.time()<int(end) and hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest(),digest):
-        print(u)
-        sys.exit(0)
-except (KeyError,ValueError,OSError):
-    pass
-sys.exit(1)
-AUTH
-chown root:nfhy "$D/auth"
-chmod 750 "$D/auth"
+enable_auth
 install_menu
 rm -f "$D/ports"
 printf '%s\n' "$mode" >"$D/mode"
@@ -348,14 +491,14 @@ OBFS="$obfs" python3 -I - "$v" >"$D/server.json" <<'CONFIG'
 import os,sys,json
 base='/etc/nf-hysteria/'
 tls=dict(cert=base+'crt',key=base+'key')
-cmd=base+'auth'
+url='http://127.0.0.1:984/'+open(base+'auth-key').read().strip()
 o=os.environ['OBFS']
 c=dict(listen=':36712')
 if sys.argv[1]=='1':
-    c.update(tls,up_mbps=1000,down_mbps=1000,auth=dict(mode='external',config=dict(cmd=cmd)))
+    c.update(tls,up_mbps=1000,down_mbps=1000,auth=dict(mode='external',config=dict(http=url)))
     if o: c.update(obfs=o)
 else:
-    c.update(tls=tls,auth=dict(type='command',command=cmd),bandwidth=dict(up='1 gbps',down='1 gbps'))
+    c.update(tls=tls,auth=dict(type='http',http=dict(url=url)),bandwidth=dict(up='1 gbps',down='1 gbps'))
     if o: c.update(obfs=dict(type='salamander',salamander=dict(password=o)))
 json.dump(c,sys.stdout)
 CONFIG
