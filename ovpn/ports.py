@@ -1,0 +1,159 @@
+"""Manage NETWORKFREE shared TCP listeners, Ubuntu 20.04."""
+import fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+from pathlib import Path
+
+base = Path('/etc/nginx')
+site = base/'conf.d/xray.conf'
+stream = base/'networkfree-443.stream'
+state = Path('/var/backups/networkfree443/current.json')
+public = Path('/var/lib/nf31-public')
+mobile = Path('/root/nf-profiles/mobile')
+defaults = [[80,8080,8880],[443]]
+protected = {22,53,69,81,109,143,222,700,701,702,777,1194,2096,2200,12443,14443,18443}
+acme = '# NF certificate only\n'
+bind = re.compile(r'(?m)^[ \t]*listen[ \t]+(\[::\]:)?([0-9]+)[ \t]*(?:ipv6only=on)?[ \t]*;[^\n]*\n')
+
+def ports():
+    return json.loads(state.read_text()).get('shared_ports',defaults)
+
+def replace(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as tmp:
+        tmp.write(data)
+        os.fchmod(tmp.fileno(),path.stat().st_mode & 0o777)
+    os.replace(tmp.name,path)
+
+def render(src, old, new, secure):
+    if not secure:
+        src = src.split(acme)[0]
+    matches = list(bind.finditer(src))
+    v6 = any(m[1] for m in matches)
+    for family in ([False,True] if v6 else [False]):
+        if sorted(int(m[2]) for m in matches if bool(m[1]) == family) != sorted(old):
+            raise ValueError('Unexpected listeners. Inspect nginx configuration.')
+    def lines(port):
+        s = '    listen %d;\n' % port
+        if v6:
+            s += '    listen [::]:%d%s;\n' % (port,' ipv6only=on' if secure else '')
+        return s
+    i = matches[0].start()
+    result = src[:i] + ''.join(map(lines,new)) + bind.sub('',src[i:])
+    if not secure and 80 not in new:
+        result += acme + 'server {\n' + lines(80) + '''    server_name _;
+    location ^~ /.well-known/acme-challenge/ { root /var/lib/networkfree443/acme; }
+    location / { return 404; }
+}
+'''
+    return result
+
+def sockets():
+    result = {}
+    for row in subprocess.check_output(['ss','-Hlnpt'],text=True).splitlines():
+        port = row.split()[3].rsplit(':',1)[-1]
+        if port.isdigit():
+            result.setdefault(int(port),[]).append(row)
+    return result
+
+def change(old, new):
+    flat = new[0]+new[1]
+    if not all(new) or len(set(flat)) != len(flat):
+        raise ValueError('Keep one or more unique ports per group.')
+    if 80 in new[1] or 443 in new[0]:
+        raise ValueError('80 is reserved for HTTP and 443 for TLS.')
+    if any(not 1 <= n <= 65535 or n in protected for n in flat):
+        raise ValueError('Invalid or reserved port.')
+    with open('/run/networkfree443.lock','a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        info=json.loads(state.read_text())
+        if info['phase']!='active' or ports()!=old:
+            raise ValueError('Configuration changed. Reopen menu.')
+        before=set(sum(old,[]))|{80}
+        wanted=set(flat)|{80}
+        busy=(wanted-before)&sockets().keys()
+        if busy:
+            raise ValueError('TCP already occupied: '+str(sorted(busy)))
+        files={}
+        for idx,path in enumerate((site,stream)):
+            if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest()!=info['hashes'][str(path)]:
+                raise ValueError('Unexpected edits to '+str(path))
+            files[path]=render(path.read_text(),old[idx],new[idx],idx==1).encode()
+            info['hashes'][str(path)]=hashlib.sha256(files[path]).hexdigest()
+        for name,port in [('ws',new[0][0]),('wss',new[1][0]),('tls',new[1][0])]:
+            for folder in (mobile,public):
+                path=folder/(name+'.ovpn')
+                if path.is_symlink():
+                    raise ValueError('Unexpected profile link')
+                data,count=re.subn(r'(?m)^(remote \S+ )\d+$',lambda m:m[1]+str(port),path.read_text())
+                if count!=1:
+                    raise ValueError('Unexpected profile '+str(path))
+                if name=='tls':
+                    data=re.sub(r'(?m)^(# tls .*:)\d+$',lambda m:m[1]+str(port),data)
+                files[path]=data.encode()
+        info['shared_ports']=new
+        files[state]=json.dumps(info,indent=2).encode()
+        backup=Path(tempfile.mkdtemp(dir=state.parent,prefix='ports-'))
+        print('Backup',backup,flush=True)
+        for path in files:
+            dest=backup/str(path).lstrip('/')
+            dest.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copy2(path,dest)
+        try:
+            for path in (site,stream):
+                replace(path,files[path])
+            subprocess.run(['nginx','-t'],check=True)
+            subprocess.run(['systemctl','reload','nginx'],check=True)
+            for _ in range(50):
+                time.sleep(.1)
+                active=sockets()
+                if all(active.get(n) and all('"nginx"' in r for r in active[n]) for n in wanted) and not (before-wanted)&active.keys():
+                    break
+            else:
+                raise RuntimeError('Listener change failed')
+            for path in files:
+                if path not in (site,stream):
+                    replace(path,files[path])
+        except BaseException:
+            for path in files:
+                shutil.copy2(backup/str(path).lstrip('/'),path)
+            subprocess.run(['systemctl','reload','nginx'],check=True)
+            raise
+        print('Saved. Update router, firewall and clients where necessary.')
+
+def menu():
+    while True:
+        old=ports()
+        print('\nNF SHARED PORTS   SSH / OpenVPN / Xray')
+        for i,name in enumerate(('WS / HTTP','TLS / WSS / gRPC')):
+            print(name,' '.join(map(str,old[i])))
+        print('First port = default for mobile downloads. Port 80 retains ACME.')
+        action=input('1 Add   2 Replace   3 Remove   4 Set default   0 Back > ').strip()
+        if action=='0':
+            return
+        if action not in ('1','2','3','4'):
+            continue
+        group=input('1 WS / HTTP   2 TLS / WSS / gRPC   0 Back > ').strip()
+        if group not in ('1','2'):
+            continue
+        new=[x[:] for x in old]
+        values=new[int(group)-1]
+        try:
+            n=int(input('New port > ' if action=='1' else 'Existing port > '))
+            if action=='1':
+                values.append(n)
+            elif action=='2':
+                values[values.index(n)]=int(input('New port > '))
+            elif action=='3':
+                values.remove(n)
+            else:
+                values.remove(n)
+                values.insert(0,n)
+            print('WS',new[0],'TLS',new[1])
+            if new!=old and input('Save [y/N] > ').lower()=='y':
+                change(old,new)
+        except (ValueError,OSError,RuntimeError,subprocess.CalledProcessError) as e:
+            print('Error:',e)
+
+if __name__=='__main__':
+    if len(sys.argv)>1:
+        print(' '.join(map(str,ports()[{'ws':0,'tls':1}[sys.argv[1]]])))
+    else:
+        menu()
