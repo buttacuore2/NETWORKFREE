@@ -1,3 +1,5 @@
+import re
+import time
 import fcntl
 import hashlib
 import json
@@ -9,13 +11,14 @@ from pathlib import Path
 base = Path('/etc/nginx')
 cfg = base / 'networkfree-443.haproxy'
 routes = base / 'networkfree-443.routes'
+site = base / 'conf.d/xray.conf'
 state = Path('/var/backups/networkfree443/current.json')
 lock = open('/run/networkfree443.lock', 'a')
 fcntl.flock(lock, fcntl.LOCK_EX)
 info = json.loads(state.read_text())
 if info['phase'] != 'active':
     raise SystemExit('Shared 443 must be active first')
-for p in (cfg, routes):
+for p in (cfg, routes, site):
     if hashlib.sha256(p.read_bytes()).hexdigest() != info['hashes'][str(p)]:
         raise SystemExit('Unexpected local edits: ' + str(p))
 orig = cfg.read_text()
@@ -140,23 +143,51 @@ if 'include /etc/nginx/networkfree-ssh.inc;' not in candidate:
     if count != 4:
         raise SystemExit('Expected four managed SSH/VPN locations')
     candidate = 'include /etc/nginx/networkfree-ssh.inc;\n' + candidate
-if candidate == old and updated == orig:
+before = site.read_text()
+after = before
+def listening(port):
+    return subprocess.check_output(['ss','-Hlnpt','sport = :%d' % port],text=True).strip()
+for port in (8080, 8880):
+    marker = '# NF HTTP %d' % port
+    if marker in before:
+        continue
+    if listening(port) or re.search(r'(?m)^\s*listen\s+(?:\S+:)?%d\b' % port, before):
+        raise SystemExit('TCP %d already in use. No listeners changed.' % port)
+    pattern = r'(?m)^([ \t]*listen[ \t]+(?:\[::\]:)?)80([ \t]*[^;\n]*;)'
+    def extra(m):
+        return m[0] + '\n' + m[1] + str(port) + m[2] + ' ' + marker
+    after, count = re.subn(pattern, extra, after)
+    if not count or count > 2:
+        raise SystemExit('Unexpected HTTP listener layout')
+if candidate == old and updated == orig and before == after:
     raise SystemExit(0)
 backup = Path(tempfile.mkdtemp(dir=state.parent, prefix='before-ovpn-'))
 print('Routing backup:', backup)
-for p in (cfg, routes, state):
+for p in (cfg, routes, site, state):
     shutil.copy2(p, backup / p.name)
-reloads = [['systemctl','reload','networkfree443'], ['systemctl','reload','nginx']]
+reloads = [['systemctl','reload','nginx']]
+if updated != orig:
+    reloads.insert(0, ['systemctl','reload','networkfree443'])
 try:
-    cfg.write_text(updated)
-    routes.write_text(candidate)
+    if updated != orig:
+        cfg.write_text(updated)
+    if candidate != old:
+        routes.write_text(candidate)
+    if after != before:
+        site.write_text(after)
     for cmd in [['haproxy','-c','-f',str(cfg)], ['nginx','-t']] + reloads:
         subprocess.run(cmd, check=True)
-    for p in (cfg, routes):
+    for attempt in range(25):
+        if all('nginx' in listening(port) for port in (8080,8880)):
+            break
+        time.sleep(0.2)
+    else:
+        raise RuntimeError('Nginx did not bind both new ports')
+    for p in (cfg, routes, site):
         info['hashes'][str(p)] = hashlib.sha256(p.read_bytes()).hexdigest()
     state.write_text(json.dumps(info, indent=2))
 except BaseException:
-    for p in (cfg, routes, state):
+    for p in (cfg, routes, site, state):
         shutil.copy2(backup / p.name, p)
     for cmd in reloads:
         subprocess.run(cmd)
