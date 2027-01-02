@@ -66,6 +66,8 @@ def change(old, new):
         info=json.loads(state.read_text())
         if info['phase']!='active' or ports()!=old:
             raise ValueError('Configuration changed. Reopen menu.')
+        if set(flat)&set(direct()[0]):
+            raise ValueError("OpenVPN TCP port reserved")
         before=set(sum(old,[]))|{80}
         wanted=set(flat)|{80}
         busy=(wanted-before)&sockets().keys()
@@ -117,6 +119,132 @@ def change(old, new):
             subprocess.run(['systemctl','reload','nginx'],check=True)
             raise
         print('Saved. Update router, firewall and clients where necessary.')
+
+direct_file=Path('/etc/openvpn/nf3/public-ports.json')
+def direct():
+    return json.loads(direct_file.read_text()) if direct_file.exists() else [[1194],[2200]]
+
+def validate_direct(d,http):
+    for i,(proto,default) in enumerate((('tcp',1194),('udp',2200))):
+        values=d[i]
+        if not values or len(values)!=len(set(values)):
+            raise ValueError('Keep at least one unique port per protocol')
+        if any(type(n)!=int or not 1<=n<=65535 or (n in protected and n!=default) for n in values):
+            raise ValueError('Invalid or protected port')
+        if not i and set(values)&(set(http[0]+http[1])|{80,443}):
+            raise ValueError('Shared TCP port already reserved')
+        for row in subprocess.check_output(['ss','-Hln'+proto[0]],text=True).splitlines():
+            n=row.split()[3].rsplit(':',1)[-1]
+            if n.isdigit() and int(n) in values and int(n)!=default:
+                raise ValueError('Port occupied: '+proto+' '+n)
+
+def rules(d):
+    # IPv4 local destinations only. Preserve source IP and loopback.
+    for table,chain in [('mangle','NF32_PUBLIC_BLOCK'),('nat','NF32_PUBLIC_NAT')]:
+        cmd=['iptables','-w','5','-t',table]
+        def exists(*args):
+            return subprocess.run(cmd+list(args),stderr=subprocess.DEVNULL).returncode==0
+        jump=['!','-i','lo','-m','addrtype','--dst-type','LOCAL','-j',chain]
+        if not exists('-S',chain):
+            subprocess.run(cmd+['-N',chain],check=True)
+        lines=['*'+table,'-F '+chain]
+        for i,(proto,default) in enumerate((('tcp',1194),('udp',2200))):
+            prefix='-A %s -p %s --dport ' % (chain,proto)
+            if table=='mangle':
+                if default not in d[i]:
+                    lines.append(prefix+str(default)+' -j DROP')
+            else:
+                for n in d[i]:
+                    if n!=default:
+                        lines.append(prefix+str(n)+' -j REDIRECT --to-ports '+str(default))
+        lines.append('COMMIT')
+        subprocess.run(['iptables-restore','-w','5','--noflush'],input='\n'.join(lines)+'\n',text=True,check=True)
+        if not exists('-C','PREROUTING',*jump):
+            subprocess.run(cmd+['-I','PREROUTING','1']+jump,check=True)
+
+def change_direct(old,new):
+    with open('/run/networkfree443.lock','a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        if old!=ports()+direct():
+            raise ValueError('Settings changed. Reopen menu.')
+        validate_direct(new[2:],new[:2])
+        backup=Path(tempfile.mkdtemp(dir=state.parent,prefix='direct-'))
+        print('Backup',backup)
+        if not direct_file.exists():
+            direct_file.write_text(json.dumps(old[2:]))
+        files={direct_file:json.dumps(new[2:]).encode()}
+        for name,values in zip(('tcp','udp'),new[2:]):
+            for folder in (mobile,public,mobile.parent):
+                p=folder/(name+'.ovpn')
+                if p.is_symlink():
+                    raise ValueError('Unexpected profile link')
+                data,count=re.subn(r'(?m)^(remote \S+ )\d+
+    while True:
+        old=ports()+direct()
+        print('\nNF SHARED PORTS   SSH / OpenVPN / Xray')
+        for i,name in enumerate(('WS / HTTP','TLS / WSS / gRPC','OpenVPN TCP','OpenVPN UDP')):
+            print(name,' '.join(map(str,old[i])))
+        print('First port = default for mobile downloads. Port 80 retains ACME.')
+        action=input('1 Add   2 Replace   3 Remove   4 Set default   0 Back > ').strip()
+        if action=='0':
+            return
+        if action not in ('1','2','3','4'):
+            continue
+        group=input('1 WS / HTTP   2 TLS / WSS / gRPC   3 OpenVPN TCP   4 OpenVPN UDP   0 Back > ').strip()
+        if group not in ('1','2','3','4'):
+            continue
+        new=[x[:] for x in old]
+        values=new[int(group)-1]
+        try:
+            n=int(input('New port > ' if action=='1' else 'Existing port > '))
+            if action=='1':
+                values.append(n)
+            elif action=='2':
+                values[values.index(n)]=int(input('New port > '))
+            elif action=='3':
+                values.remove(n)
+            else:
+                values.remove(n)
+                values.insert(0,n)
+            print('WS',new[0],'TLS',new[1],'TCP',new[2],'UDP',new[3])
+            if new!=old and input('Save [y/N] > ').lower()=='y':
+                if group in ("3","4"):
+                    change_direct(old,new)
+                else:
+                    change(old[:2],new[:2])
+        except (ValueError,OSError,RuntimeError,subprocess.CalledProcessError) as e:
+            print('Error:',e)
+
+if __name__=='__main__':
+    if sys.argv[1:]==['--restore']:
+        if direct_file.exists():
+            with open('/run/networkfree443.lock','a') as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX)
+                d=direct()
+                validate_direct(d,ports())
+                rules(d)
+    elif len(sys.argv)>1:
+        print(' '.join(map(str,(ports()+direct())[{'ws':0,'tls':1,'tcp':2,'udp':3}[sys.argv[1]]])))
+    else:
+        menu()
+,lambda m:m[1]+str(values[0]),p.read_text())
+                if count!=1:
+                    raise ValueError('Unexpected profile '+str(p))
+                files[p]=data.encode()
+        for p in files:
+            dest=backup/str(p).lstrip('/')
+            dest.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copy2(p,dest)
+        try:
+            rules(new[2:])
+            for p,data in files.items():
+                replace(p,data)
+        except BaseException:
+            for p in files:
+                shutil.copy2(backup/str(p).lstrip('/'),p)
+            rules(old[2:])
+            raise
+        print('Saved IPv4 forwarding. Update router and client ports.')
 
 def menu():
     while True:
