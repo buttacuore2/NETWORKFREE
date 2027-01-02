@@ -15,6 +15,7 @@ echo -e " [\e[36m•5\e[0m] Check User Login SSH & WS      [\e[36m•12\e[0m] Se
 echo -e " [\e[36m•6\e[0m] List Member SSH & WS           [\e[36m•13\e[0m] Set Unlock User "
 echo -e " [\e[36m•7\e[0m] Delete User Expired SSH & WS   [\e[36m•14\e[0m] SSH Routing Manager"
 echo -e " [\e[36m•15\e[0m] OpenVPN Accounts & Profiles"
+echo -e " [\e[36m•16\e[0m] Shared Ports (SSH / OpenVPN / Xray)"
 echo -e " [\e[31m•0\e[0m] Back to NF Menu"
 echo ""
 echo -e "\e[33m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
@@ -90,11 +91,11 @@ def row(n,name):
 while True:
     ws,wss = read(policy.read_text())
     print('\n\033[33m       NF SSH ROUTING MANAGER\033[0m')
-    print(' SSH WS   80/8080/8880 ->',names[ws],ws)
-    print(' SSH WSS  443 ->',names[wss],wss,flush=True)
+    print(' SSH WS ',subprocess.check_output(['python3','-I','/usr/local/sbin/nf-ports.py','ws'],text=True).strip(),'->',names[ws],ws)
+    print(' SSH WSS ',subprocess.check_output(['python3','-I','/usr/local/sbin/nf-ports.py','tls'],text=True).strip(),'->',names[wss],wss,flush=True)
     subprocess.run(tls+['status'],check=True)
     print(' New connections only')
-    for i,label in enumerate(['SSH WS 80/8080/8880','SSH WSS 443','SSH SSL/TLS 443','All to OpenSSH','All to Dropbear'],1):
+    for i,label in enumerate(['SSH WS (all HTTP ports)','SSH WSS (all TLS ports)','SSH SSL/TLS (all TLS ports)','All to OpenSSH','All to Dropbear'],1):
         row(i,label)
     row(0,'Back')
     choice = ask(' Select [0-5] > ')
@@ -119,6 +120,11 @@ while True:
 PYSSH
     fi
     read -rp "Press Enter to return " _
+    exec bash /usr/bin/m-sshovpn
+    ;;
+16)
+    clear
+    python3 -I /usr/local/sbin/nf-ports.py
     exec bash /usr/bin/m-sshovpn
     ;;
 15)
