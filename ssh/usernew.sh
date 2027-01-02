@@ -63,9 +63,9 @@ echo -e "SSH WS      : $portsshws" | tee -a /etc/log-create-ssh.log
 echo -e "SSH SSL WS  : $wsssl" | tee -a /etc/log-create-ssh.log
 echo -e "SSL/TLS     :$ssl" | tee -a /etc/log-create-ssh.log
 echo -e "UDPGW       : 7100-7900" | tee -a /etc/log-create-ssh.log
-echo "OVPN        : TCP $nftcp | UDP $nfudp | TLS $wsssl"
+printf '\033[1;33mOpenVPN\033[0m\n TCP        : %s\n UDP        : %s\n TLS        : %s\n' "$nftcp" "$nfudp" "$wsssl"
 echo "WS paths    : / (legacy auto) | /ssh | /ovpn"
-echo "OpenVPN downloads (TLS/WS/WSS need app wrapping)"
+echo -e "\e[1;33mOpenVPN downloads\e[0m (TLS/WS/WSS need app wrapping)"
 for nfmode in tcp udp tls ws wss; do
     echo "https://$(cat /etc/xray/domain)$nfurl/$nfmode.ovpn"
 done
@@ -96,9 +96,9 @@ echo -e "SSH WS      : $portsshws" | tee -a /etc/log-create-ssh.log
 echo -e "SSH SSL WS  : $wsssl" | tee -a /etc/log-create-ssh.log
 echo -e "SSL/TLS     :$ssl" | tee -a /etc/log-create-ssh.log
 echo -e "UDPGW       : 7100-7900" | tee -a /etc/log-create-ssh.log
-echo "OVPN        : TCP $nftcp | UDP $nfudp | TLS $wsssl"
+printf '\033[1;33mOpenVPN\033[0m\n TCP        : %s\n UDP        : %s\n TLS        : %s\n' "$nftcp" "$nfudp" "$wsssl"
 echo "WS paths    : / (legacy auto) | /ssh | /ovpn"
-echo "OpenVPN downloads (TLS/WS/WSS need app wrapping)"
+echo -e "\e[1;33mOpenVPN downloads\e[0m (TLS/WS/WSS need app wrapping)"
 for nfmode in tcp udp tls ws wss; do
     echo "https://$(cat /etc/xray/domain)$nfurl/$nfmode.ovpn"
 done
