@@ -24,7 +24,11 @@ opensh=`cat /root/log-install.txt | grep -w "OpenSSH" | cut -f2 -d: | awk '{prin
 db=`cat /root/log-install.txt | grep -w "Dropbear" | cut -f2 -d: | awk '{print $1,$2}'`
 ssl="$(cat ~/log-install.txt | grep -w "Stunnel4" | cut -d: -f2)"
 nfurl=""
+nftcp=1194
+nfudp=2200
 if [[ -f /usr/local/sbin/nf-ports.py ]]; then
+    nftcp=$(python3 -I /usr/local/sbin/nf-ports.py tcp) || exit 1
+    nfudp=$(python3 -I /usr/local/sbin/nf-ports.py udp) || exit 1
     portsshws=$(python3 -I /usr/local/sbin/nf-ports.py ws) || exit 1
     wsssl=$(python3 -I /usr/local/sbin/nf-ports.py tls) || exit 1
     ssl=" $wsssl, 222, 777"
@@ -59,7 +63,7 @@ echo -e "SSH WS      : $portsshws" | tee -a /etc/log-create-ssh.log
 echo -e "SSH SSL WS  : $wsssl" | tee -a /etc/log-create-ssh.log
 echo -e "SSL/TLS     :$ssl" | tee -a /etc/log-create-ssh.log
 echo -e "UDPGW       : 7100-7900" | tee -a /etc/log-create-ssh.log
-echo "OVPN        : TCP 1194 | UDP 2200 | TLS $wsssl"
+echo "OVPN        : TCP $nftcp | UDP $nfudp | TLS $wsssl"
 echo "WS paths    : / (legacy auto) | /ssh | /ovpn"
 echo "OpenVPN downloads (TLS/WS/WSS need app wrapping)"
 for nfmode in tcp udp tls ws wss; do
@@ -92,7 +96,7 @@ echo -e "SSH WS      : $portsshws" | tee -a /etc/log-create-ssh.log
 echo -e "SSH SSL WS  : $wsssl" | tee -a /etc/log-create-ssh.log
 echo -e "SSL/TLS     :$ssl" | tee -a /etc/log-create-ssh.log
 echo -e "UDPGW       : 7100-7900" | tee -a /etc/log-create-ssh.log
-echo "OVPN        : TCP 1194 | UDP 2200 | TLS $wsssl"
+echo "OVPN        : TCP $nftcp | UDP $nfudp | TLS $wsssl"
 echo "WS paths    : / (legacy auto) | /ssh | /ovpn"
 echo "OpenVPN downloads (TLS/WS/WSS need app wrapping)"
 for nfmode in tcp udp tls ws wss; do
