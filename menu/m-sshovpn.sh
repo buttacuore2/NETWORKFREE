@@ -23,6 +23,9 @@ echo -e " [\e[36m•13\e[0m] Set Unlock User"
 echo -e " [\e[36m•14\e[0m] SSH Routing Manager"
 echo -e " [\e[36m•15\e[0m] OpenVPN Accounts & Profiles"
 echo -e " [\e[36m•16\e[0m] Shared Ports (SSH / OpenVPN / Xray)"
+if [[ -x /usr/local/sbin/nf-hy-menu ]]; then
+echo -e " [\e[36m•17\e[0m] UDP Hysteria"
+fi
 echo -e " [\e[31m•0\e[0m] Back to NF Menu"
 echo ""
 echo -e "\e[33m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
@@ -30,6 +33,7 @@ echo -e ""
 read -p " Select menu :  "  opt
 echo -e ""
 case $opt in
+17) /usr/local/sbin/nf-hy-menu; exec bash /usr/bin/m-sshovpn ;;
 1) clear ; usernew ; exit ;;
 2) clear ; trial ; exit ;;
 3) clear ; renew ; exit ;;
@@ -162,3 +166,4 @@ PYSSH
 x) exit ;;
 *) echo " EREN YEAGER " ; sleep 1 ; m-sshovpn ;;
 esac
+
