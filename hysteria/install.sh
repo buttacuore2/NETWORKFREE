@@ -14,6 +14,255 @@ echo "Backup $tmp"
 for unit in nf-hysteria nf-hy-range; do if [[ -f /etc/systemd/system/$unit.service ]]; then cp -a /etc/systemd/system/$unit.service "$tmp/"; fi; done
 cp -a /usr/bin/m-sshovpn "$P" "$tmp/"
 if [[ -d $D ]]; then cp -a "$D" "$tmp/"; fi
+cat >"$tmp/hy-menu" <<'MENU'
+#!/bin/bash
+set -eu
+umask 077
+cd /etc/nf-hysteria
+while true; do
+    printf '\n\033[100;33m    NF UDP HYSTERIA    \033[0m\n'
+    python3 -I /usr/local/sbin/nf-hy-settings.py status || true
+    printf ' [\033[36m•1\033[0m] Issue / rotate user token\n [\033[36m•2\033[0m] Revoke at next login\n [\033[36m•3\033[0m] List issued accounts\n [\033[36m•4\033[0m] Service status\n [\033[36m•5\033[0m] Show Obfs\n [\033[36m•6\033[0m] Change Obfs\n [\033[36m•7\033[0m] Disable Obfs\n [\033[36m•8\033[0m] Change Hysteria version\n [\033[36m•9\033[0m] Change UDP ports\n [\033[31m•0\033[0m] Back\n'
+    read -rp ' Select > ' a
+    case $a in
+    0) exit ;;
+    1|2)
+        read -rp ' SSH username > ' u
+        [[ $u =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || continue
+        if [[ $a == 2 ]]; then rm -f -- "users/$u"; continue; fi
+        uid=$(id -u "$u") || continue
+        ((uid>=1000 && uid<65534)) || continue
+        read -rp ' Valid days (1-365) > ' days
+        [[ $days =~ ^[1-9][0-9]{0,2}$ ]] && ((days<=365)) || continue
+        end=$(($(date +%s)+days*86400))
+        expiry=$(getent shadow "$u" | cut -d: -f8)
+        if [[ $expiry =~ ^[0-9]+$ ]] && ((expiry*86400<end)); then end=$((expiry*86400)); fi
+        if ((end<=$(date +%s))); then echo Expired; continue; fi
+        token=$(openssl rand -hex 20)
+        digest=$(printf %s "$token" | sha256sum | cut -d' ' -f1)
+        tmp=$(mktemp)
+        printf '%s %s %s\n' "$uid" "$end" "$digest" >"$tmp"
+        install -m 640 -g nfhy "$tmp" "users/$u"
+        rm -f "$tmp"
+        printf ' Auth (save now)  %s:%s\n' "$u" "$token"
+        date -d "@$end"
+        ;;
+    3) ls -1 users ;;
+    4) systemctl status nf-hysteria --no-pager || true ;;
+    [5-9]) python3 -I /usr/local/sbin/nf-hy-settings.py "$a" || true ;;
+    esac
+done
+MENU
+cat >"$tmp/settings.py" <<'SETTINGS'
+import sys, os, re, json, subprocess, hashlib, tempfile, shutil, fcntl, time, getpass
+from pathlib import Path
+
+D=Path('/etc/nf-hysteria')
+cfg=D/'server.json'
+ver=D/'version'
+mode=D/'mode'
+ports=D/'ports'
+binary=Path('/usr/local/bin/nf-hysteria')
+svc='nf-hysteria'
+hop='nf-hy-range'
+unit=Path('/etc/systemd/system/nf-hysteria.service')
+nat=unit.with_name(hop+'.service')
+versions={'1':('1.3.5','v1.3.5','41dc8bc3fff6fc1f031666eb294f10b481b80b66229d7c6aca88398d0fba839d'),
+          '2':('2.14.1','app/v2.14.1','365d2ad2c8c3c5318930ed85f9ed2c204154af4159da327d44253f66fc200115')}
+
+def run(*args):
+    return subprocess.check_output(args,text=True).strip()
+
+def ctl(*args):
+    return run('systemctl',*args)
+
+def require(ok,msg):
+    if not ok:
+        raise ValueError(msg)
+
+def secret(c):
+    o=c.get('obfs','')
+    return o if isinstance(o,str) else o['salamander']['password']
+
+def build(c,v,key,p):
+    if ('tls' in c)!=(v=='2'):
+        tls=c['tls'] if 'tls' in c else {k:c[k] for k in ('cert','key')}
+        cmd=str(D/'auth')
+        if v=='1':
+            c=dict(tls,up_mbps=1000,down_mbps=1000,auth=dict(mode='external',config=dict(cmd=cmd)))
+        else:
+            c=dict(tls=tls,bandwidth=dict(up='1 gbps',down='1 gbps'),auth=dict(type='command',command=cmd))
+    c['listen']=':'+str(p)
+    c.pop('obfs',None)
+    if key:
+        c['obfs']=key if v=='1' else dict(type='salamander',salamander=dict(password=key))
+    return c
+
+def validate(p,a,b,old):
+    require(1024<=a<=p<=b<=65535,'Use 1024-65535 and include the listener in the range.')
+    reserved={2200,*map(int,run('python3','-I','/usr/local/sbin/nf-ports.py','udp').split())}
+    for row in run('ss','-Hlunp').splitlines():
+        n=row.split()[3].rsplit(':',1)[-1]
+        if n.isdigit() and not (int(n)==old and '"nf-hysteria"' in row):
+            reserved.add(int(n))
+    busy=sorted(n for n in reserved if a<=n<=b)
+    require(not busy,'UDP conflict '+str(busy))
+
+def deploy(src,dst):
+    tmp=dst.with_name('.'+dst.name+'.nf-new')
+    try:
+        run('cp','-aT',src,tmp)
+        os.replace(tmp,dst)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+def start(hopping,p):
+    ctl('daemon-reload')
+    ctl('restart',svc)
+    time.sleep(2)
+    ctl('is-active',svc)
+    require('"nf-hysteria"' in run('ss','-Hlunp','sport = :'+str(p)),'Listener failed')
+    if hopping:
+        ctl('enable','--now',hop)
+        ctl('is-active',hop)
+    else:
+        ctl('disable','--now',hop)
+
+def apply(v,c,p,a,b,previous,old,was):
+    folder=Path(tempfile.mkdtemp(prefix='nf-hy-change.',dir='/root'))
+    print(' Backup',folder)
+    changed=[cfg,ver,mode,ports,unit,nat]
+    if previous!=v:
+        tag,digest=versions[v][1:]
+        exe=folder/'download'
+        run('curl','-fsSL','--retry','2','--max-time','180','https://github.com/HyNetworks/hysteria/releases/download/'+tag+'/hysteria-linux-amd64','-o',exe)
+        require(hashlib.sha256(exe.read_bytes()).hexdigest()==digest,'Checksum failed')
+        exe.chmod(0o755)
+        changed.append(binary)
+    for f in changed:
+        if f.exists():
+            run('cp','-a',f,folder/f.name)
+    rules,count=re.subn(r'--dport \d+:\d+ -m comment --comment nf-hy -j REDIRECT --to-ports \d+',
+                         f'--dport {a}:{b} -m comment --comment nf-hy -j REDIRECT --to-ports {p}',nat.read_text())
+    require(count==2,'Unexpected range service')
+    service=re.sub(r'(?m)^(Standard(?:Output|Error))=.*$',r'\1='+('null' if v=='1' else 'journal'),unit.read_text())
+    files={cfg:json.dumps(c),ver:v+'\n',mode:('2\n' if a!=b else '1\n'),ports:f'{a} {b}\n',nat:rules,unit:service}
+    try:
+        ctl('stop',hop)
+        if previous!=v:
+            deploy(exe,binary)
+        for f,data in files.items():
+            tmp=folder/('new-'+f.name)
+            if f.exists():
+                run('cp','-a',f,tmp)
+            tmp.write_text(data)
+            deploy(tmp,f)
+        start(a!=b,p)
+    except BaseException:
+        print(' Restoring previous settings...')
+        subprocess.run(['systemctl','stop',hop])
+        for f in changed:
+            saved=folder/f.name
+            if saved.exists():
+                deploy(saved,f)
+            else:
+                f.unlink(missing_ok=True)
+        start(was,old)
+        print(' Previous settings restored.')
+        raise
+    print('\033[32m Saved. Update clients and router if needed.\033[0m')
+
+def choose(title,items):
+    print('\033[33m '+title+'\033[0m')
+    for i,name in enumerate(items,1):
+        print(f' [\033[36m•{i}\033[0m] {name}')
+    print(' [\033[31m•0\033[0m] Back')
+    return input(' Select > ').strip()
+
+def main(action):
+    initial=ports.read_bytes() if ports.exists() else None
+    original=cfg.read_bytes()
+    c=json.loads(original)
+    previous=v=ver.read_text().strip()
+    was=mode.read_text().strip()=='2'
+    old=p=int(c['listen'].split(':')[-1])
+    a,b=map(int,ports.read_text().split()) if ports.exists() else ((20000,50000) if was else (p,p))
+    key=secret(c)
+    if action=='status':
+        print(' Host',Path('/etc/xray/domain').read_text().strip(),' | Version',versions[v][0])
+        print(' UDP',f'{a}-{b} -> {p}' if was else p)
+        print(' Obfs', '\033[32mEnabled\033[0m' if key else 'Disabled')
+        return
+    if action=='5':
+        print(' Obfs',key or 'Disabled')
+        return
+    if action=='6':
+        key=getpass.getpass(' New Obfs (empty cancels) > ')
+        if not key: return
+        require(key.isprintable() and key==getpass.getpass(' Repeat Obfs > '),'Invalid or mismatched input')
+    elif action=='7':
+        key=''
+    elif action=='8':
+        v=choose('Hysteria version',['1.3.5','2.14.1'])
+        if v not in versions or previous==v: return
+        print(' Switching versions resets custom protocol settings. Accounts and Obfs are retained.')
+    elif action=='9':
+        opt=choose('UDP ports',['Single port','IPv4 hopping range'])
+        if opt not in ('1','2'): return
+        p=int(input(' Listener port (0 Back) > '))
+        if not p: return
+        a=b=p
+        if opt=='2':
+            a,b=map(int,input(' Range e.g. 20000-50000 > ').split('-'))
+            require(a<b,'Invalid range')
+        print(' UDP',a,b,'->',p)
+    else: return
+    if choose('Restart Hysteria and disconnect sessions?',['Apply'])!='1': return
+    with open('/run/networkfree443.lock','a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        require((ports.read_bytes() if ports.exists() else None)==initial and cfg.read_bytes()==original and mode.read_text().strip()==('2' if was else '1') and ver.read_text().strip()==previous,'Settings changed. Retry.')
+        if action=='9': validate(p,a,b,old)
+        apply(v,build(c,v,key,p),p,a,b,previous,old,was)
+
+if __name__=='__main__':
+    os.umask(0o077)
+    try:
+        main(sys.argv[1])
+    except (Exception,KeyboardInterrupt) as e:
+        print('\033[31m Error',e,'\033[0m')
+        sys.exit(1)
+
+SETTINGS
+bash -n "$tmp/hy-menu"
+python3 -I -m py_compile "$tmp/settings.py"
+python3 -I - "$tmp" <<'PATCH'
+from pathlib import Path
+import sys
+d=Path(sys.argv[1])
+s=(d/'nf-ports.py').read_text()
+s=s.replace("""            if any(n == 36712 or (hopping and 20000 <= n <= 50000) for n in values):""","""            bounds = Path('/etc/nf-hysteria/ports')
+            lo,hi = map(int,bounds.read_text().split()) if bounds.exists() else ((20000,50000) if hopping else (36712,36712))
+            if any(lo <= n <= hi for n in values):""")
+if 'NF Hysteria conflict' in s and '/etc/nf-hysteria/ports' not in s:
+    sys.exit('Unexpected UDP port guard')
+(d/'updated.py').write_text(s)
+PATCH
+python3 -I -m py_compile "$tmp/updated.py"
+install_menu(){
+    install -m 755 "$tmp/settings.py" /usr/local/sbin/nf-hy-settings.py
+    install -m 755 "$tmp/hy-menu" /usr/local/sbin/nf-hy-menu
+}
+if [[ ${1:-} == --menu-only ]]; then
+    test -s "$D/server.json"
+    grep -q 'NF Hysteria conflict' "$tmp/updated.py"
+    cp -a /usr/local/sbin/nf-hy-menu "$tmp/"
+    if [[ -f /usr/local/sbin/nf-hy-settings.py ]]; then cp -a /usr/local/sbin/nf-hy-settings.py "$tmp/"; fi
+    python3 -I "$tmp/settings.py" status
+    install -m 755 "$tmp/updated.py" "$P"
+    install_menu
+    echo 'Menu 17 updated'
+    exit 0
+fi
 printf '\033[100;33m    NF UDP HYSTERIA    \033[0m\n [\033[36m•1\033[0m] Hysteria 1.3.5\n [\033[36m•2\033[0m] Hysteria 2.14.1\n [\033[31m•0\033[0m] Back\n'
 read -rp ' Select > ' v
 case $v in
@@ -53,14 +302,16 @@ if '•17' not in s:
     s=s.replace('case $opt in','case $opt in\n17) /usr/local/sbin/nf-hy-menu; exec bash /usr/bin/m-sshovpn ;;',1)
 assert '17) /usr/local/sbin/nf-hy-menu' in s
 (d/'menu').write_text(s)
-s=(d/'nf-ports.py').read_text()
+s=(d/'updated.py').read_text()
 if 'NF Hysteria conflict' not in s:
     i=s.index('        values=d[i]')+len('        values=d[i]')
     s=s[:i]+"""
         if proto == 'udp' and os.path.isfile('/etc/nf-hysteria/mode'):
             with open('/etc/nf-hysteria/mode') as f:
                 hopping = f.read().strip() == '2'
-            if any(n == 36712 or (hopping and 20000 <= n <= 50000) for n in values):
+            bounds = Path('/etc/nf-hysteria/ports')
+            lo,hi = map(int,bounds.read_text().split()) if bounds.exists() else ((20000,50000) if hopping else (36712,36712))
+            if any(lo <= n <= hi for n in values):
                 raise ValueError('NF Hysteria conflict')"""+s[i:]
 (d/'ports.py').write_text(s)
 PY
@@ -89,46 +340,8 @@ sys.exit(1)
 AUTH
 chown root:nfhy "$D/auth"
 chmod 750 "$D/auth"
-cat > /usr/local/sbin/nf-hy-menu <<'MENU'
-#!/bin/bash
-set -eu
-umask 077
-cd /etc/nf-hysteria
-while true; do
-    printf '\n\033[100;33m    NF UDP HYSTERIA    \033[0m\n'
-    echo " Host $(cat /etc/xray/domain) | Version $(cat version)"
-    if [[ $(cat mode) == 2 ]]; then echo ' UDP 20000-50000 -> 36712'; else echo ' UDP 36712'; fi
-    printf ' [\033[36m•1\033[0m] Issue / rotate user token\n [\033[36m•2\033[0m] Revoke at next login\n [\033[36m•3\033[0m] List issued accounts\n [\033[36m•4\033[0m] Service status\n [\033[31m•0\033[0m] Back\n'
-    read -rp ' Select > ' a
-    case $a in
-    0) exit ;;
-    1|2)
-        read -rp ' SSH username > ' u
-        [[ $u =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || continue
-        if [[ $a == 2 ]]; then rm -f -- "users/$u"; continue; fi
-        uid=$(id -u "$u") || continue
-        ((uid>=1000 && uid<65534)) || continue
-        read -rp ' Valid days (1-365) > ' days
-        [[ $days =~ ^[1-9][0-9]{0,2}$ ]] && ((days<=365)) || continue
-        end=$(($(date +%s)+days*86400))
-        expiry=$(getent shadow "$u" | cut -d: -f8)
-        if [[ $expiry =~ ^[0-9]+$ ]] && ((expiry*86400<end)); then end=$((expiry*86400)); fi
-        if ((end<=$(date +%s))); then echo Expired; continue; fi
-        token=$(openssl rand -hex 20)
-        digest=$(printf %s "$token" | sha256sum | cut -d' ' -f1)
-        tmp=$(mktemp)
-        printf '%s %s %s\n' "$uid" "$end" "$digest" >"$tmp"
-        install -m 640 -g nfhy "$tmp" "users/$u"
-        rm -f "$tmp"
-        printf ' Auth (save now)  %s:%s\n' "$u" "$token"
-        date -d "@$end"
-        ;;
-    3) ls -1 users ;;
-    4) systemctl status nf-hysteria --no-pager || true ;;
-    esac
-done
-MENU
-chmod 755 /usr/local/sbin/nf-hy-menu
+install_menu
+rm -f "$D/ports"
 printf '%s\n' "$mode" >"$D/mode"
 printf '%s\n' "$v" >"$D/version"
 OBFS="$obfs" python3 -I - "$v" >"$D/server.json" <<'CONFIG'
