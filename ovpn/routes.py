@@ -147,7 +147,7 @@ before = site.read_text()
 after = before
 def listening(port):
     return subprocess.check_output(['ss','-Hlnpt','sport = :%d' % port],text=True).strip()
-for port in (8080, 8880):
+for port in (() if 'shared_ports' in info else (8080, 8880)):
     marker = '# NF HTTP %d' % port
     if marker in before:
         continue
@@ -178,7 +178,7 @@ try:
     for cmd in [['haproxy','-c','-f',str(cfg)], ['nginx','-t']] + reloads:
         subprocess.run(cmd, check=True)
     for attempt in range(25):
-        if all('nginx' in listening(port) for port in (8080,8880)):
+        if all('nginx' in listening(port) for port in info.get('shared_ports',[[8080,8880]])[0]):
             break
         time.sleep(0.2)
     else:
