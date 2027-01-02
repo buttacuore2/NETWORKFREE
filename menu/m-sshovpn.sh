@@ -7,13 +7,20 @@ echo -e "\e[33m━━━━━━━━━━━━━━━━━━━━━�
 echo -e "\E[0;100;33m       • NF SSH MENU •         \E[0m"
 echo -e "\e[33m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"
 echo -e ""
-echo -e " [\e[36m•1\e[0m] Create SSH & WS Account        [\e[36m•8\e[0m]  Set up Autokill SSH "
-echo -e " [\e[36m•2\e[0m] Trial SSH & WS Account         [\e[36m•9\e[0m]  Check Users Who Do Multi Login Multi"
-echo -e " [\e[36m•3\e[0m] Renew SSH & WS Account         [\e[36m•10\e[0m] User list created Account "
-echo -e " [\e[36m•4\e[0m] Delete SSH & WS Account        [\e[36m•11\e[0m] Change Banner SSH"
-echo -e " [\e[36m•5\e[0m] Check User Login SSH & WS      [\e[36m•12\e[0m] Set Lock User "
-echo -e " [\e[36m•6\e[0m] List Member SSH & WS           [\e[36m•13\e[0m] Set Unlock User "
-echo -e " [\e[36m•7\e[0m] Delete User Expired SSH & WS   [\e[36m•14\e[0m] SSH Routing Manager"
+echo -e " [\e[36m•1\e[0m] Create SSH & WS Account"
+echo -e " [\e[36m•2\e[0m] Trial SSH & WS Account"
+echo -e " [\e[36m•3\e[0m] Renew SSH & WS Account"
+echo -e " [\e[36m•4\e[0m] Delete SSH & WS Account"
+echo -e " [\e[36m•5\e[0m] Check User Login SSH & WS"
+echo -e " [\e[36m•6\e[0m] List Member SSH & WS"
+echo -e " [\e[36m•7\e[0m] Delete User Expired SSH & WS"
+echo -e " [\e[36m•8\e[0m]  Set up Autokill SSH"
+echo -e " [\e[36m•9\e[0m]  Check Users Who Do Multi Login Multi"
+echo -e " [\e[36m•10\e[0m] User list created Account"
+echo -e " [\e[36m•11\e[0m] Change Banner SSH"
+echo -e " [\e[36m•12\e[0m] Set Lock User"
+echo -e " [\e[36m•13\e[0m] Set Unlock User"
+echo -e " [\e[36m•14\e[0m] SSH Routing Manager"
 echo -e " [\e[36m•15\e[0m] OpenVPN Accounts & Profiles"
 echo -e " [\e[36m•16\e[0m] Shared Ports (SSH / OpenVPN / Xray)"
 echo -e " [\e[31m•0\e[0m] Back to NF Menu"
@@ -87,10 +94,10 @@ def read(data):
         sys.exit('Unexpected SSH policy. Review '+str(policy))
     return m.groups()
 def row(n,name):
-    print(' [\033[36m•%s\033[0m] %s' % (n,name))
+    print(' [\033[%sm•%s\033[0m] %s' % ('36' if n else '31',n,name))
 while True:
     ws,wss = read(policy.read_text())
-    print('\n\033[33m       NF SSH ROUTING MANAGER\033[0m')
+    print('\n\033[100;33m       NF SSH ROUTING MANAGER       \033[0m')
     print(' SSH WS ',subprocess.check_output(['python3','-I','/usr/local/sbin/nf-ports.py','ws'],text=True).strip(),'->',names[ws],ws)
     print(' SSH WSS ',subprocess.check_output(['python3','-I','/usr/local/sbin/nf-ports.py','tls'],text=True).strip(),'->',names[wss],wss,flush=True)
     subprocess.run(tls+['status'],check=True)
@@ -102,6 +109,7 @@ while True:
     if choice == '0':
         break
     if choice in ('1','2','3'):
+        print('\n\033[1;33m Select SSH backend\033[0m')
         row(1,'OpenSSH')
         row(2,'Dropbear')
         row(0,'Back')
@@ -128,10 +136,15 @@ PYSSH
     exec bash /usr/bin/m-sshovpn
     ;;
 15)
-    echo "Profiles in /root/nf-profiles"
+    clear
+    echo -e "\e[100;33m    NF OPENVPN ACCOUNTS & PROFILES    \e[0m"
+    echo "Profiles in" /root/nf-profiles"
     ls /root/nf-profiles
     getent group nf-ovpn
-    read -rp "1) Allow existing SSH user  2) Revoke VPN at next login  Enter) Back " action
+    echo -e " [\e[36m•1\e[0m] Allow existing SSH user"
+    echo -e " [\e[36m•2\e[0m] Revoke VPN at next login"
+    echo -e " [\e[31m•0\e[0m] Back"
+    read -rp " Select [0-2] > " action
     if [[ $action == 1 || $action == 2 ]]; then
         read -rp "Username: " vpnuser
         if [[ $vpnuser =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] && [[ $(id -u "$vpnuser") -ge 1000 ]]; then
