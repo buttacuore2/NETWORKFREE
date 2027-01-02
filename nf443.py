@@ -495,8 +495,11 @@ def route(state, target):
     if target == 'status':
         return
     if target == 'menu':
+        print('\033[100;33m    NF SSH TLS ROUTING    \033[0m')
         print('Applies to all new SSH/TLS connections on all TLS ports.')
-        print('1) 222 -> OpenSSH (default)\n2) 777 -> Dropbear\n0) Back')
+        print(' [\033[36m•1\033[0m] 222 -> OpenSSH (\033[32mdefault\033[0m)')
+        print(' [\033[36m•2\033[0m] 777 -> Dropbear')
+        print(' [\033[31m•0\033[0m] Back')
         choice = input('Select [0-2]: ').strip()
         if choice == '0':
             return
