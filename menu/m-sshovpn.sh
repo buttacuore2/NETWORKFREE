@@ -90,11 +90,11 @@ def row(n,name):
 while True:
     ws,wss = read(policy.read_text())
     print('\n\033[33m       NF SSH ROUTING MANAGER\033[0m')
-    print(' SSH WS   80  ->',names[ws],ws)
+    print(' SSH WS   80/8080/8880 ->',names[ws],ws)
     print(' SSH WSS  443 ->',names[wss],wss,flush=True)
     subprocess.run(tls+['status'],check=True)
     print(' New connections only')
-    for i,label in enumerate(['SSH WS 80','SSH WSS 443','SSH SSL/TLS 443','All to OpenSSH','All to Dropbear'],1):
+    for i,label in enumerate(['SSH WS 80/8080/8880','SSH WSS 443','SSH SSL/TLS 443','All to OpenSSH','All to Dropbear'],1):
         row(i,label)
     row(0,'Back')
     choice = ask(' Select [0-5] > ')
